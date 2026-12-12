@@ -489,3 +489,18 @@ func TestGoldenRandomTrace(t *testing.T) {
 		}
 	}
 }
+
+// TestGPUTraces replays the sample of traces the GPU Monte Carlo
+// (gpu-toolkit changesim --emit-traces) produced from its torch port of Step.
+func TestGPUTraces(t *testing.T) {
+	n, bad, err := ReplayDir("testdata/gpu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n < 50 {
+		t.Fatalf("only %d GPU traces", n)
+	}
+	for _, m := range bad {
+		t.Error(m)
+	}
+}
