@@ -84,10 +84,10 @@ type Store interface {
 	PutGrant(codeHash string, f Family, r RefreshRecord, a AccessRecord) error
 	GetRefresh(hash string) (RefreshRecord, bool, error)
 	// RotateRefresh atomically consumes oldHash, stores next and acc, and
-	// updates the family's last-used time and IP. A token rotated out less
-	// than grace ago is accepted again (a retry or duplicate request gets a
-	// further successor); any later presentation is reuse, which deletes the
-	// family and all its tokens.
+	// updates the family's last-used time and IP. Presenting a token that
+	// was already rotated out is reuse, which deletes the family and all its
+	// tokens, unless less than grace ago (the server passes 0: duplicates are
+	// answered from its in-memory replay cache and never reach the store).
 	RotateRefresh(oldHash string, next RefreshRecord, acc AccessRecord, now time.Time, ip string, grace time.Duration) (RotateResult, error)
 	GetAccess(hash string) (AccessRecord, bool, error)
 	ListFamilies() ([]Family, error)
