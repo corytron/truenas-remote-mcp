@@ -21,6 +21,7 @@ var (
 	kState   = []byte("state")
 	kEpoch   = []byte("epoch")
 	kFloor   = []byte("floor")
+	kHWM     = []byte("hwm")
 )
 
 // Options tunes a Store. The zero value is production behaviour.
@@ -35,7 +36,13 @@ type Store struct {
 	db  *bolt.DB
 	key []byte
 	ret time.Duration
+
+	crash func() error // tests: called inside Apply's transaction before commit
 }
+
+// maxClockJump bounds how far one Apply may advance recorded time past the
+// persisted high-water mark; a forward clock jump cannot wipe the journal.
+const maxClockJump = 24 * 60 * 60
 
 // Open opens (creating if needed) the store at path. key signs cursors and
 // must be at least 16 bytes. A new file gets a random epoch, so cursors from
@@ -112,9 +119,17 @@ func (s *Store) Apply(in Input) ([]Entry, error) {
 		if err != nil {
 			return err
 		}
+		m, j := tx.Bucket(bMeta), tx.Bucket(bJournal)
+		// Recorded time is monotonic: never before the high-water mark, at
+		// most 24 h past it. Entries carry this clamped time.
+		if hwm := int64(u64(m.Get(kHWM))); hwm > 0 {
+			in.At = min(max(in.At, hwm), hwm+maxClockJump)
+		}
+		if err := m.Put(kHWM, putU64(uint64(in.At))); err != nil {
+			return err
+		}
 		next, entries := Step(st, in)
 		out = entries
-		m, j := tx.Bucket(bMeta), tx.Bucket(bJournal)
 		for _, e := range entries {
 			b, err := json.Marshal(e)
 			if err != nil {
@@ -149,7 +164,12 @@ func (s *Store) Apply(in Input) ([]Entry, error) {
 			if err != nil {
 				return err
 			}
-			return m.Put(kState, b)
+			if err := m.Put(kState, b); err != nil {
+				return err
+			}
+		}
+		if s.crash != nil {
+			return s.crash()
 		}
 		return nil
 	})
@@ -159,6 +179,7 @@ func (s *Store) Apply(in Input) ([]Entry, error) {
 // Baseline is the current state, for a caller with no usable cursor.
 type Baseline struct {
 	Reachable bool     `json:"reachable"`
+	Seq       uint64   `json:"seq"`
 	Alerts    []Alert  `json:"alerts"`  // sorted by id; Level only
 	Updates   []Update `json:"updates"` // sorted by key
 }
@@ -174,7 +195,7 @@ type Result struct {
 }
 
 func baselineOf(st State) *Baseline {
-	b := &Baseline{Reachable: !st.Unreachable, Alerts: []Alert{}, Updates: []Update{}}
+	b := &Baseline{Reachable: !st.Unreachable, Seq: st.Seq, Alerts: []Alert{}, Updates: []Update{}}
 	for _, id := range sortedUnion(st.Alerts, map[string]struct{}{}) {
 		b.Alerts = append(b.Alerts, Alert{ID: id, Level: st.Alerts[id]})
 	}
@@ -256,4 +277,11 @@ func Reconstruct(b Baseline, entries []Entry) Baseline {
 		}
 	}
 	return *baselineOf(State{Unreachable: !reach, Alerts: alerts, Updates: ups})
+}
+
+// cursorAt mints a cursor at seq for this store (tests).
+func (s *Store) cursorAt(seq uint64) string {
+	var e uint64
+	s.db.View(func(tx *bolt.Tx) error { e = u64(tx.Bucket(bMeta).Get(kEpoch)); return nil })
+	return encodeCursor(s.key, e, seq)
 }

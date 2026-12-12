@@ -25,6 +25,12 @@ const (
 	NASReachable      = "nas_reachable"
 )
 
+// Reasons on alert_cleared entries.
+const (
+	ReasonResolved  = "resolved"
+	ReasonDismissed = "dismissed"
+)
+
 // KlassAppUpdate is TrueNAS's combined alert; per-app update_new entries
 // replace it (D5), so Step ignores it.
 const KlassAppUpdate = "AppUpdate"
@@ -53,6 +59,10 @@ func (u Update) Key() string { return u.Name + "\x1f" + u.Kind + "\x1f" + u.Vers
 //   - At: unix seconds, copied onto every entry produced.
 //   - Live: the client's State.Live(). When false, Alerts and Updates are
 //     ignored (they are stale) and only reachability is tracked.
+//   - Down: only read when Live is false. True when the NAS counts as
+//     unreachable: it was synced and lost the connection, or it has not
+//     synced within the grace period after process start. A not-yet-synced
+//     start is Live=false, Down=false and changes nothing.
 //   - Alerts: the full alert list. Dismissed alerts and klass "AppUpdate" are
 //     treated as absent. Duplicate IDs: the last one wins.
 //   - UpdatesOK: Updates is a fresh app.query result. When false (query
@@ -61,6 +71,7 @@ func (u Update) Key() string { return u.Name + "\x1f" + u.Kind + "\x1f" + u.Vers
 type Input struct {
 	At        int64    `json:"at"`
 	Live      bool     `json:"live"`
+	Down      bool     `json:"down,omitempty"`
 	Alerts    []Alert  `json:"alerts,omitempty"`
 	UpdatesOK bool     `json:"updates_ok,omitempty"`
 	Updates   []Update `json:"updates,omitempty"`
@@ -76,6 +87,7 @@ type Entry struct {
 	ID         string `json:"id,omitempty"`
 	Level      string `json:"level,omitempty"`
 	PrevLevel  string `json:"prev_level,omitempty"`
+	Reason     string `json:"reason,omitempty"` // alert_cleared: ReasonResolved or ReasonDismissed
 	Name       string `json:"name,omitempty"`
 	UpdateKind string `json:"update_kind,omitempty"`
 	Version    string `json:"version,omitempty"`
@@ -86,8 +98,6 @@ type Entry struct {
 type State struct {
 	Seq         uint64            `json:"seq"`
 	Unreachable bool              `json:"unreachable,omitempty"`
-	AlertsInit  bool              `json:"alerts_init,omitempty"`
-	UpdatesInit bool              `json:"updates_init,omitempty"`
 	Alerts      map[string]string `json:"alerts,omitempty"`  // alert id -> level
 	Updates     map[string]Update `json:"updates,omitempty"` // Update.Key() -> update
 }
@@ -108,8 +118,7 @@ func (s State) Clone() State {
 
 // Equal reports whether two states are identical (nil and empty maps match).
 func (s State) Equal(o State) bool {
-	if s.Seq != o.Seq || s.Unreachable != o.Unreachable || s.AlertsInit != o.AlertsInit ||
-		s.UpdatesInit != o.UpdatesInit || len(s.Alerts) != len(o.Alerts) || len(s.Updates) != len(o.Updates) {
+	if s.Seq != o.Seq || s.Unreachable != o.Unreachable || len(s.Alerts) != len(o.Alerts) || len(s.Updates) != len(o.Updates) {
 		return false
 	}
 	for k, v := range s.Alerts {
@@ -129,17 +138,18 @@ func (s State) Equal(o State) bool {
 // mutates its arguments.
 //
 // Rules, in order:
-//  1. Live false: if reachable, flip to unreachable and emit nas_unreachable.
+//  1. Live false: if Down and reachable, flip to unreachable and emit nas_unreachable.
 //     Nothing else changes.
 //  2. Live true: if unreachable, flip back and emit nas_reachable.
 //  3. Alerts, as a map id -> level over alerts that are neither dismissed nor
-//     klass AppUpdate. The first Live input only learns the set (no entries).
-//     After that, ids in sorted order: new -> alert_new{Level}; gone (cleared,
-//     dismissed or filtered) -> alert_cleared{Level = last level};
+//     klass AppUpdate, diffed against the stored set (empty on a fresh
+//     store, so the first sync journals everything present). Ids in sorted
+//     order: new -> alert_new{Level}; gone -> alert_cleared{Level = last
+//     level, Reason = "dismissed" if the input still lists it as dismissed,
+//     else "resolved"};
 //     level differs -> alert_level_changed{Level, PrevLevel}.
-//  4. Updates, when UpdatesOK, keyed by Update.Key(): the first such input
-//     only learns the set; after that keys in sorted order: new ->
-//     update_new, gone -> update_resolved.
+//  4. Updates, when UpdatesOK, keyed by Update.Key() and diffed the same
+//     way, keys in sorted order: new -> update_new, gone -> update_resolved.
 //
 // Entries come out in that order (reachability, alerts, updates), each with
 // Seq = previous Seq + 1 and At = in.At. Sorting is bytewise on the string.
@@ -152,7 +162,7 @@ func Step(s State, in Input) (State, []Entry) {
 		out = append(out, e)
 	}
 	if !in.Live {
-		if !n.Unreachable {
+		if in.Down && !n.Unreachable {
 			n.Unreachable = true
 			emit(Entry{Kind: NASUnreachable})
 		}
@@ -164,17 +174,19 @@ func Step(s State, in Input) (State, []Entry) {
 	}
 
 	cur := make(map[string]string, len(in.Alerts))
+	dismissed := map[string]bool{}
 	for _, a := range in.Alerts {
+		delete(dismissed, a.ID)
 		if a.Dismissed || a.Klass == KlassAppUpdate || a.ID == "" {
 			delete(cur, a.ID)
+			if a.Dismissed && a.Klass != KlassAppUpdate {
+				dismissed[a.ID] = true
+			}
 			continue
 		}
 		cur[a.ID] = a.Level
 	}
-	if !n.AlertsInit {
-		n.AlertsInit = true
-		n.Alerts = cur
-	} else {
+	{
 		for _, id := range sortedUnion(n.Alerts, cur) {
 			old, was := n.Alerts[id]
 			lvl, is := cur[id]
@@ -182,7 +194,11 @@ func Step(s State, in Input) (State, []Entry) {
 			case is && !was:
 				emit(Entry{Kind: AlertNew, ID: id, Level: lvl})
 			case was && !is:
-				emit(Entry{Kind: AlertCleared, ID: id, Level: old})
+				reason := ReasonResolved
+				if dismissed[id] {
+					reason = ReasonDismissed
+				}
+				emit(Entry{Kind: AlertCleared, ID: id, Level: old, Reason: reason})
 			case is && was && old != lvl:
 				emit(Entry{Kind: AlertLevelChanged, ID: id, Level: lvl, PrevLevel: old})
 			}
@@ -195,9 +211,7 @@ func Step(s State, in Input) (State, []Entry) {
 		for _, u := range in.Updates {
 			ucur[u.Key()] = u
 		}
-		if !n.UpdatesInit {
-			n.UpdatesInit = true
-		} else {
+		{
 			for _, k := range sortedUnion(n.Updates, ucur) {
 				old, was := n.Updates[k]
 				_, is := ucur[k]

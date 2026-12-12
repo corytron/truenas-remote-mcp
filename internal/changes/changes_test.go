@@ -2,6 +2,7 @@ package changes
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -111,7 +112,8 @@ func TestTableKinds(t *testing.T) {
 		{"update version bump", Input{Live: true, UpdatesOK: true, Alerts: []Alert{a("x", "INFO")}, Updates: []Update{u("2")}}, []string{UpdateResolved, UpdateNew}},
 		{"update resolved", Input{Live: true, UpdatesOK: true, Alerts: []Alert{a("x", "INFO")}}, []string{UpdateResolved}},
 		{"query failed keeps updates", Input{Live: true, Alerts: []Alert{a("x", "INFO")}}, nil},
-		{"unreachable", Input{Live: false}, []string{NASUnreachable}},
+		{"unreachable", Input{Live: false, Down: true}, []string{NASUnreachable}},
+		{"starting (not down)", Input{Live: false}, nil},
 	}
 	for _, c := range cases {
 		_, got := Step(base, c.in)
@@ -185,30 +187,53 @@ func TestWipedStoreResets(t *testing.T) {
 }
 
 func TestRetentionReset(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "c.db"), testKey, Options{NoSync: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := openAt(t, filepath.Join(t.TempDir(), "c.db"))
 	defer s.Close()
 	day := int64(86400)
 	s.Apply(Input{At: 0, Live: true})
 	old, _ := s.Changes("")
-	s.Apply(Input{At: 1 * day, Live: false}) // seq 1
-	mid, _ := s.Changes("")                  // cursor at seq 1
-	s.Apply(Input{At: 2 * day, Live: true})  // seq 2
-	// 31 days later, an apply prunes seq 1 and 2 (older than 30 d).
-	s.Apply(Input{At: 33 * day, Live: false}) // seq 3
+	s.Apply(Input{At: 1 * day, Live: false, Down: true}) // seq 1
+	mid, _ := s.Changes("")
+	s.Apply(Input{At: 2 * day, Live: true}) // seq 2
+	// Time advances one day per apply (the clamp), 31 days in all.
+	for d := int64(3); d <= 33; d++ {
+		s.Apply(Input{At: d * day, Live: true})
+	}
+	s.Apply(Input{At: 34 * day, Live: false, Down: true}) // seq 3
 	for name, cur := range map[string]string{"old": old.Cursor, "mid": mid.Cursor} {
 		r, err := s.Changes(cur)
 		if err != nil || !r.Reset || r.Baseline == nil || r.Baseline.Reachable {
-			t.Fatalf("%s: want reset with live baseline: %+v %v", name, r, err)
+			t.Fatalf("%s: want reset: %+v %v", name, r, err)
 		}
 	}
-	// A cursor at the pruning floor still works: seq 2 is the floor.
-	s.Apply(Input{At: 34 * day, Live: true}) // seq 4
 	r, _ := s.Changes("")
 	if r2, err := s.Changes(r.Cursor); err != nil || r2.Reset {
 		t.Fatalf("current cursor: %+v %v", r2, err)
+	}
+}
+
+func TestClockJumps(t *testing.T) {
+	day := int64(86400)
+	s := openAt(t, filepath.Join(t.TempDir(), "c.db"))
+	defer s.Close()
+	s.Apply(Input{At: 100 * day, Live: true})
+	start, _ := s.Changes("")
+	s.Apply(Input{At: 100*day + 10, Live: false, Down: true}) // seq 1
+	// Forward jump of a year: journal must survive, entry time clamped.
+	es, _ := s.Apply(Input{At: 465 * day, Live: true}) // nas_reachable
+	if len(es) != 1 || es[0].At != 101*day+10 {
+		t.Fatalf("forward jump not clamped: %+v", es)
+	}
+	if r, err := s.Changes(start.Cursor); err != nil || r.Reset || len(r.Entries) != 2 {
+		t.Fatalf("journal lost on forward jump: %+v %v", r, err)
+	}
+	// Backward jump: time never goes back, nothing pruned, mark holds.
+	es, _ = s.Apply(Input{At: 5 * day, Live: false, Down: true})
+	if len(es) != 1 || es[0].At != 101*day+10 {
+		t.Fatalf("backward jump: %+v", es)
+	}
+	if r, err := s.Changes(start.Cursor); err != nil || r.Reset || len(r.Entries) != 3 {
+		t.Fatalf("journal after backward jump: %+v %v", r, err)
 	}
 }
 
@@ -235,6 +260,7 @@ func genTimeline(r *rand.Rand, n int) []Input {
 	for range n {
 		at += int64(r.IntN(3600))
 		in := Input{At: at, Live: r.IntN(5) != 0}
+		in.Down = !in.Live && r.IntN(4) != 0
 		for _, id := range ids {
 			if r.IntN(2) == 0 {
 				continue
@@ -258,65 +284,94 @@ func genTimeline(r *rand.Rand, n int) []Input {
 	return out
 }
 
-// effective is what Step considers true of an Input.
-func effective(st State, in Input) (alerts map[string]string) {
-	alerts = map[string]string{}
-	for _, a := range in.Alerts {
-		if a.Dismissed || a.Klass == KlassAppUpdate {
-			delete(alerts, a.ID)
-		} else {
-			alerts[a.ID] = a.Level
-		}
-	}
-	return
+// model is an independent statement of the §6 semantics: it tracks only the
+// effective live view straight from the inputs, never calling Step.
+type model struct {
+	alerts  map[string]string
+	updates map[string]Update
+	unreach bool
 }
 
-// Property test: 10k seeded timelines against the §6 invariants.
+func newModel() *model { return &model{alerts: map[string]string{}, updates: map[string]Update{}} }
+
+func (m *model) observe(in Input) {
+	if !in.Live {
+		if in.Down {
+			m.unreach = true
+		}
+		return
+	}
+	m.unreach = false
+	m.alerts = map[string]string{}
+	for _, a := range in.Alerts {
+		if a.Dismissed || a.Klass == KlassAppUpdate {
+			delete(m.alerts, a.ID)
+		} else {
+			m.alerts[a.ID] = a.Level
+		}
+	}
+	if in.UpdatesOK {
+		m.updates = map[string]Update{}
+		for _, u := range in.Updates {
+			m.updates[u.Key()] = u
+		}
+	}
+}
+
+func (m *model) baseline() Baseline {
+	return *baselineOf(State{Unreachable: m.unreach, Alerts: m.alerts, Updates: m.updates})
+}
+
+func sameView(a, b Baseline) bool {
+	return reflect.DeepEqual(a.Alerts, b.Alerts) && reflect.DeepEqual(a.Updates, b.Updates) && a.Reachable == b.Reachable
+}
+
+// Property test: 10k seeded timelines. For a baseline taken at every seq
+// (including before the first sync), baseline + the journal after it must
+// equal the independent model's live view, for alerts, updates and
+// reachability; seq is gap-free; flapping alerts alternate.
 func TestPropertyInvariants(t *testing.T) {
 	r := rand.New(rand.NewPCG(42, 4))
 	for tl := range 10000 {
 		ins := genTimeline(r, 5+r.IntN(25))
 		var st State
+		m := newModel()
 		var journal []Entry
-		var base *Baseline
+		type snap struct {
+			b   Baseline
+			seq uint64
+		}
+		snaps := []snap{{m.baseline(), 0}}
 		for i, in := range ins {
 			prev := st
 			var es []Entry
 			st, es = Step(st, in)
-			// Determinism and purity.
-			st2, es2 := Step(prev, in)
-			if !st2.Equal(st) || !reflect.DeepEqual(es, es2) {
+			if st2, es2 := Step(prev, in); !st2.Equal(st) || !reflect.DeepEqual(es, es2) {
 				t.Fatalf("tl %d step %d: not deterministic", tl, i)
 			}
-			// Gap-free monotonic seq, exactly once.
 			for k, e := range es {
 				if e.Seq != prev.Seq+uint64(k)+1 {
 					t.Fatalf("tl %d step %d: seq %d", tl, i, e.Seq)
 				}
 			}
-			if base == nil && st.AlertsInit {
-				b := baselineOf(st)
-				base = b
-				journal = nil
-				continue
-			}
 			journal = append(journal, es...)
-			if base != nil {
-				// Baseline + journal == live state (alerts, and updates once initialised).
-				got := Reconstruct(*base, journal)
-				want := baselineOf(st)
-				if !st.UpdatesInit {
-					want.Updates = got.Updates
-				}
-				if !reflect.DeepEqual(got.Alerts, want.Alerts) || got.Reachable != want.Reachable {
-					t.Fatalf("tl %d step %d: reconstruct\n got %+v\nwant %+v", tl, i, got, want)
+			m.observe(in)
+			if got := *baselineOf(st); !sameView(got, m.baseline()) {
+				t.Fatalf("tl %d step %d: state != model\n got %+v\nwant %+v", tl, i, got, m.baseline())
+			}
+			snaps = append(snaps, snap{*baselineOf(st), st.Seq})
+		}
+		want := m.baseline()
+		for _, sn := range snaps {
+			var after []Entry
+			for _, e := range journal {
+				if e.Seq > sn.seq {
+					after = append(after, e)
 				}
 			}
-			// Live view equals the effective alert set.
-			if in.Live && !reflect.DeepEqual(st.Alerts, effective(prev, in)) {
-				t.Fatalf("tl %d step %d: state != effective", tl, i)
+			if got := Reconstruct(sn.b, after); !sameView(got, want) {
+				t.Fatalf("tl %d: baseline@%d + journal != live\n got %+v\nwant %+v", tl, sn.seq, got, want)
 			}
-			// Flapping: per alert, new/cleared strictly alternate.
 		}
 		last := map[string]string{}
 		for _, e := range journal {
@@ -331,8 +386,12 @@ func TestPropertyInvariants(t *testing.T) {
 	}
 }
 
-// Crash/restart at every step, through the store: same journal as the pure run.
-func TestRestartAnywhereMatchesPureRun(t *testing.T) {
+var errCrash = errors.New("simulated crash")
+
+// Restart before every step, and a crash (aborted transaction) before some:
+// the stored journal equals the pure run's, nothing lost, nothing doubled,
+// and a cursor chain delivers every entry once.
+func TestRestartAndCrashAnywhere(t *testing.T) {
 	r := rand.New(rand.NewPCG(7, 7))
 	for tl := range 40 {
 		ins := genTimeline(r, 20)
@@ -344,43 +403,46 @@ func TestRestartAnywhereMatchesPureRun(t *testing.T) {
 			want = append(want, es...)
 		}
 		path := filepath.Join(t.TempDir(), "c.db")
-		var got []Entry
-		cursor := ""
-		var journal []Entry
+		s := openAt(t, path)
+		cursor := s.cursorAt(0)
+		var chain []Entry
+		s.Close()
 		for i, in := range ins {
-			s := openAt(t, path) // reopen = restart before every write
-			es, err := s.Apply(in)
-			if err != nil {
+			s = openAt(t, path) // restart
+			if r.IntN(3) == 0 {
+				s.crash = func() error { return errCrash }
+				if _, err := s.Apply(in); !errors.Is(err, errCrash) {
+					t.Fatalf("tl %d: crash apply: %v", tl, err)
+				}
+				s.Close()
+				s = openAt(t, path) // restart after the crash
+			}
+			if _, err := s.Apply(in); err != nil {
 				t.Fatal(err)
 			}
-			got = append(got, es...)
-			if i%3 == 0 { // poll with the cursor now and then
-				if cursor == "" {
-					res, _ := s.Changes("")
-					cursor = res.Cursor
-					journal = nil
-					// entries before the baseline are in the baseline
-					got2 := len(got)
-					_ = got2
-				} else {
-					res, err := s.Changes(cursor)
-					if err != nil || res.Reset {
-						t.Fatalf("tl %d: %v %+v", tl, err, res)
-					}
-					journal = append(journal, res.Entries...)
-					cursor = res.Cursor
+			if i%4 == 0 {
+				res, err := s.Changes(cursor)
+				if err != nil || res.Reset {
+					t.Fatalf("tl %d: %v %+v", tl, err, res)
 				}
+				chain = append(chain, res.Entries...)
+				cursor = res.Cursor
 			}
 			s.Close()
 		}
-		if !reflect.DeepEqual(norm(got), norm(want)) {
-			t.Fatalf("tl %d: store journal differs from pure run\n got %+v\nwant %+v", tl, got, want)
+		s = openAt(t, path)
+		res, err := s.Changes(cursor)
+		if err != nil {
+			t.Fatal(err)
 		}
-		// Cursor chain delivered each entry after the baseline exactly once, in order.
-		for k := 1; k < len(journal); k++ {
-			if journal[k].Seq != journal[k-1].Seq+1 {
-				t.Fatalf("tl %d: chain gap/dup at %d", tl, k)
-			}
+		chain = append(chain, res.Entries...)
+		full, _ := s.Changes(s.cursorAt(0))
+		s.Close()
+		if !reflect.DeepEqual(norm(full.Entries), norm(want)) {
+			t.Fatalf("tl %d: journal differs from pure run\n got %+v\nwant %+v", tl, full.Entries, want)
+		}
+		if !reflect.DeepEqual(norm(chain), norm(want)) {
+			t.Fatalf("tl %d: cursor chain lost or duplicated entries", tl)
 		}
 	}
 }

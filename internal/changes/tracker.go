@@ -20,12 +20,16 @@ type Tracker struct {
 	Source Source
 	Log    *slog.Logger
 	Now    func() time.Time // default time.Now
+	// Grace is how long after the first Poll an unsynced client is still
+	// "starting" rather than unreachable. Default 5 minutes.
+	Grace   time.Duration
+	started time.Time
 }
 
 // BuildInput maps a client snapshot (and app list, if the query worked) to
 // a Step input. It is the only place TrueNAS types meet the pure core.
-func BuildInput(at time.Time, alerts []truenas.Alert, st truenas.State, apps []truenas.App, appsOK bool) Input {
-	in := Input{At: at.Unix(), Live: st.Live()}
+func BuildInput(at time.Time, down bool, alerts []truenas.Alert, st truenas.State, apps []truenas.App, appsOK bool) Input {
+	in := Input{At: at.Unix(), Live: st.Live(), Down: down && !st.Live()}
 	if !in.Live {
 		return in
 	}
@@ -60,7 +64,15 @@ func (t *Tracker) Poll(ctx context.Context) ([]Entry, error) {
 	if t.Now != nil {
 		now = t.Now
 	}
+	if t.started.IsZero() {
+		t.started = now()
+	}
+	grace := t.Grace
+	if grace <= 0 {
+		grace = 5 * time.Minute
+	}
 	alerts, _, st := t.Source.Snapshot()
+	down := st.Synced || now().Sub(t.started) >= grace
 	var apps []truenas.App
 	appsOK := false
 	if st.Live() {
@@ -71,7 +83,7 @@ func (t *Tracker) Poll(ctx context.Context) ([]Entry, error) {
 			t.Log.Warn("app.query failed; update set left as is", "err", err)
 		}
 	}
-	return t.Store.Apply(BuildInput(now(), alerts, st, apps, appsOK))
+	return t.Store.Apply(BuildInput(now(), down, alerts, st, apps, appsOK))
 }
 
 // Run polls every interval until ctx ends.

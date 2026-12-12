@@ -143,8 +143,11 @@ Official MCP Go SDK (`modelcontextprotocol/go-sdk`, pinned v1.9.x), streamable H
 - **Cursor:** an opaque, server-signed token (HMAC) encoding the journal sequence. `get_changes(cursor)` returns entries with a sequence above the cursor, in order. A cursor older than journal retention (30 days) returns a fresh baseline with `reset: true`.
 - **Implementation notes (internal/changes):**
   - The core is a pure `Step(State, Input) -> (State, []Entry)`; bbolt, the clock and the TrueNAS client sit outside it, so the GPU port mirrors Step and replays `internal/changes/testdata/` traces (`traces/*.json` by hand, `golden/random_seed42.json` seeded).
-  - The first live observation only learns the sets (no `alert_new` for what already existed); the baseline carries them.
-  - A dismissed alert counts as absent: it produces no `alert_new`, and an alert that becomes dismissed yields `alert_cleared` (otherwise baseline + journal could not equal the live set). Undismissing yields `alert_new`.
+  - No silent learning: a fresh store starts from the empty set, so the first live sync journals `alert_new` / `update_new` for everything present. A baseline is the state at the head seq, so baseline + journal after any cursor equals the live set. Persisted state prevents re-announcing after a restart.
+  - `alert_cleared` carries `reason`: `resolved` or `dismissed`.
+  - Reachability is persisted. A restart (client not yet synced) emits nothing; `nas_unreachable` needs the client to have been synced and lost it, or no sync within a 5 min grace after start (`Input.Down`).
+  - Recorded time is monotonic and persisted: a clock jump forward is clamped to 24 h past the high-water mark and a jump back is held at it, so retention (30 d) cannot be wiped by the clock.
+  - A dismissed alert counts as absent: it produces no `alert_new`, and an alert that becomes dismissed yields `alert_cleared` (reason `dismissed`) (otherwise baseline + journal could not equal the live set). Undismissing yields `alert_new`.
   - When the client is not live, only `nas_unreachable` / `nas_reachable` are tracked; stale alert data is ignored. A failed `app.query` leaves the update set untouched.
   - Cursor: base64url(version | store epoch | seq | HMAC-SHA256). The epoch is random per store file, so a wiped store resets old cursors. A validly signed cursor that is older than the retention floor, ahead of the head, or from another epoch gets a baseline with `reset: true`; a bad signature is an error.
 - **Invariants (tested, §8):**
