@@ -104,7 +104,7 @@ The container is both the MCP resource server and its own minimal authorization 
   - Order on connect: login, `core.subscribe("alert.list")`, then `alert.list`. Events that arrive during the list are replayed over it.
   - `collection_update` names its kind `msg` (added/changed/removed) on the wire; the client accepts `event` too, case-insensitively.
   - A frame that is not valid JSON-RPC 2.0, a binary frame, or one over 8 MiB ends the session; the reconnect resyncs.
-  - Consumer interface: `Run(ctx)`, `Snapshot() (alerts, gen, ok)`, `Events()` (hints: `EventResync` after each sync, then added/changed/removed; a lagging consumer loses events, never the snapshot), `Apps(ctx)`, `Status()`.
+  - Consumer interface: `Run(ctx)`, `Snapshot() (alerts, gen, State{Synced, Connected, LastSync})` (the state is read atomically with the alerts; after a disconnect the last alerts are returned with `Connected` false, so stale is never mistaken for live: use `State.Live()`), `Events()` (hints: `EventResync` after each sync, then added/changed/removed; a lagging consumer loses events, never the snapshot), `Apps(ctx)`, `Status()`.
   - Toolchain: `go.mod` pins `toolchain go1.27.5` so local runs and CI both get the fixed standard library (govulncheck).
 
 ## 5. MCP tools and output contract

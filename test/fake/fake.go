@@ -64,6 +64,7 @@ type Server struct {
 	latency time.Duration
 	roles   map[string]bool
 
+	beforeList func()
 	logins     int
 	badLogins  int
 	denied     []string // methods refused for lack of a role
@@ -309,6 +310,15 @@ func (s *Server) ClearQuietly(id string) {
 	s.mu.Unlock()
 }
 
+// BeforeList sets a hook that runs on every alert.list request after the
+// request is read and before the reply is built, with no lock held. Events
+// the hook emits reach a subscribed client before the list does.
+func (s *Server) BeforeList(f func()) {
+	s.mu.Lock()
+	s.beforeList = f
+	s.mu.Unlock()
+}
+
 // ---- scripting: apps ----
 
 // SetApp installs or replaces an app with no update pending.
@@ -493,6 +503,14 @@ func (s *Server) dispatch(c *conn, method string, params []json.RawMessage) (any
 	}
 	if !c.authed {
 		return nil, rpcErr(-32001, "Not authenticated", "EACCES")
+	}
+	if method == "alert.list" {
+		s.mu.Lock()
+		hook := s.beforeList
+		s.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

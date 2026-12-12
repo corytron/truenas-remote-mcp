@@ -7,7 +7,7 @@
 //
 //	c, _ := truenas.New(cfg)
 //	go c.Run(ctx)                 // connect, mirror, reconnect until ctx ends
-//	alerts, gen, ok := c.Snapshot() // current alerts; ok=false until first sync
+//	alerts, gen, st := c.Snapshot() // alerts plus how fresh they are (st.Connected)
 //	for ev := range c.Events()    // hints that something changed
 //	apps, err := c.Apps(ctx)      // app.query on demand
 //
@@ -186,10 +186,26 @@ func ParseFingerprint(s string) ([]byte, error) {
 // Events returns the event channel. It is never closed.
 func (c *Client) Events() <-chan Event { return c.events }
 
-// Snapshot returns a copy of the mirrored alerts (sorted by id), a generation
-// counter that increases on every change, and whether a first sync has
-// completed. While disconnected it keeps returning the last known state.
-func (c *Client) Snapshot() (alerts []Alert, gen uint64, ok bool) {
+// State says how fresh a Snapshot is. It is read under the same lock as the
+// alerts, so the two can't disagree.
+type State struct {
+	// Synced: a first sync has completed (the mirror holds real data).
+	Synced bool
+	// Connected: the session is logged in and subscribed right now. When
+	// false the alerts are the last known state and may be stale.
+	Connected bool
+	// LastSync is when the mirror was last replaced by a full alert.list.
+	LastSync time.Time
+}
+
+// Live reports whether the snapshot reflects the NAS as of now.
+func (s State) Live() bool { return s.Synced && s.Connected }
+
+// Snapshot returns a copy of the mirrored alerts (sorted by id), a
+// generation counter that increases on every change, and the state of the
+// mirror. While disconnected the last known alerts are returned with
+// State.Connected false; consumers must not treat them as live.
+func (c *Client) Snapshot() (alerts []Alert, gen uint64, st State) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	alerts = make([]Alert, 0, len(c.alerts))
@@ -197,7 +213,7 @@ func (c *Client) Snapshot() (alerts []Alert, gen uint64, ok bool) {
 		alerts = append(alerts, a)
 	}
 	sort.Slice(alerts, func(i, j int) bool { return alerts[i].Ident() < alerts[j].Ident() })
-	return alerts, c.gen, c.synced
+	return alerts, c.gen, State{Synced: c.synced, Connected: c.status.Connected, LastSync: c.status.LastSync}
 }
 
 // Status reports connection health.

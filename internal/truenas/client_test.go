@@ -49,7 +49,7 @@ func eventually(t *testing.T, what string, f func() bool) {
 
 func waitSync(t *testing.T, c *truenas.Client) {
 	t.Helper()
-	eventually(t, "first sync", func() bool { _, _, ok := c.Snapshot(); return ok })
+	eventually(t, "first sync", func() bool { _, _, st := c.Snapshot(); return st.Synced })
 }
 
 func ids(c *truenas.Client) map[string]truenas.Alert {
@@ -145,7 +145,7 @@ func TestBadKeyBacksOff(t *testing.T) {
 	if st.Connected || !strings.Contains(st.LastError, "login rejected") {
 		t.Fatalf("status: %+v", st)
 	}
-	if _, _, ok := c.Snapshot(); ok {
+	if _, _, st := c.Snapshot(); st.Synced {
 		t.Fatal("snapshot must not be ready without a login")
 	}
 	// With 40/80/160 ms (halved by jitter at worst) a tight loop would show
@@ -256,7 +256,7 @@ func TestRestrictedRoles(t *testing.T) {
 	defer s2.Close()
 	c2 := start(t, s2, nil)
 	eventually(t, "denied alert.list", func() bool { return len(s2.Stats().Denied) >= 2 })
-	if _, _, ok := c2.Snapshot(); ok {
+	if _, _, st := c2.Snapshot(); st.Synced {
 		t.Fatal("must not report synced without alert.list")
 	}
 }
@@ -317,3 +317,64 @@ func TestDateForms(t *testing.T) {
 }
 
 func jsonUnmarshal(s string, v any) error { return json.Unmarshal([]byte(s), v) }
+
+func TestSnapshotStateTracksConnection(t *testing.T) {
+	s := fake.New(fake.Options{})
+	defer s.Close()
+	s.AddAlertQuietly("A", "INFO", "x")
+	c := start(t, s, nil)
+	eventually(t, "live", func() bool { _, _, st := c.Snapshot(); return st.Live() })
+	_, _, st := c.Snapshot()
+	if st.LastSync.IsZero() {
+		t.Fatal("LastSync unset")
+	}
+	s.Stop()
+	eventually(t, "marked stale", func() bool { _, _, st := c.Snapshot(); return st.Synced && !st.Connected })
+	as, _, st := c.Snapshot()
+	if len(as) != 1 || st.Live() {
+		t.Fatalf("stale snapshot must keep alerts but not claim live: %d %+v", len(as), st)
+	}
+	s.Restart()
+	eventually(t, "live again", func() bool { _, _, st := c.Snapshot(); return st.Live() })
+}
+
+func TestEventsDuringInitialList(t *testing.T) {
+	s := fake.New(fake.Options{})
+	defer s.Close()
+	keep := s.AddAlertQuietly("Keep", "INFO", "keep")
+	gone := s.AddAlertQuietly("Gone", "INFO", "gone")
+	var racing, transient string
+	// Runs after the subscribe reply, before the alert.list reply.
+	s.BeforeList(func() {
+		racing = s.AddAlert("Racing", "INFO", "r")       // the list returns it too
+		s.SetLevel(racing, "CRITICAL")                   // ...already at the new level
+		transient = s.AddAlert("Transient", "INFO", "t") // added, then removed
+		s.Clear(transient)
+		s.Clear(gone) // removed before the list
+	})
+	c := start(t, s, nil)
+	if ev := <-c.Events(); ev.Kind != truenas.EventResync {
+		t.Fatalf("first event %+v, want resync", ev)
+	}
+	as, gen, st := c.Snapshot()
+	got := map[string]truenas.Alert{}
+	for _, a := range as {
+		got[a.ID] = a
+	}
+	if len(got) != 2 || got[keep].ID == "" || got[racing].Level != truenas.LevelCritical {
+		t.Fatalf("mirror: %+v", got)
+	}
+	if _, ok := got[gone]; ok {
+		t.Fatal("alert removed before the list is still mirrored")
+	}
+	if _, ok := got[transient]; ok {
+		t.Fatal("alert added and removed during the list is mirrored")
+	}
+	if gen != 1 || !st.Live() {
+		t.Fatalf("gen %d state %+v", gen, st)
+	}
+	// Replayed events are folded into the resync, not emitted again.
+	if n := len(c.Events()); n != 0 {
+		t.Fatalf("%d stray events after the resync", n)
+	}
+}
