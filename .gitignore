@@ -1,5 +1,5 @@
 # Private notes, environment facts, tokens and keys: never tracked (design §9.4).
-local/
+/local
 build/
 dist/
 *.test

@@ -5,6 +5,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 fail=0
+# Pinned tool versions (bump deliberately; CI runs the same script).
+STATICCHECK_VERSION=v0.8.2     # honnef.co/go/tools
+GOVULNCHECK_VERSION=v1.11.0    # golang.org/x/vuln
 
 echo "== secrets and private data (gitleaks)"
 # Scan only what git would track (local/ and other ignored files stay out).
@@ -33,6 +36,12 @@ if [ -f go.mod ]; then
   test -z "$(gofmt -l .)" || { gofmt -l .; fail=1; }
   go vet ./... || fail=1
   go test ./... || fail=1
+  echo "== short fuzz"
+  go test ./internal/truenas -run '^$' -fuzz '^FuzzDecodeFrame$' -fuzztime 5s || fail=1
+  echo "== staticcheck ${STATICCHECK_VERSION}"
+  go run "honnef.co/go/tools/cmd/staticcheck@${STATICCHECK_VERSION}" ./... || fail=1
+  echo "== govulncheck ${GOVULNCHECK_VERSION}"
+  go run "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}" ./... || fail=1
 fi
 
 [ "$fail" -eq 0 ] && echo "all checks passed" || { echo "CHECKS FAILED"; exit 1; }

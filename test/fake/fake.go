@@ -1,0 +1,543 @@
+// Package fake is a fake TrueNAS middleware for tests (design §8, "Fake
+// middleware"): a JSON-RPC 2.0 WebSocket server speaking just enough of
+// /api/current for the client: auth.login_ex, core.subscribe, alert.list
+// (with collection_update events) and app.query. It can script alert churn
+// and app update cycles, drop connections, restart, send slow, garbage and
+// oversized frames, reject bad keys, and refuse methods outside an allowed
+// role set.
+//
+// It is deliberately independent of internal/truenas: the wire shapes here
+// are written out by hand, so a client bug can't hide behind a shared type.
+package fake
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+// Roles the fake knows, and the method each one unlocks (as on 25.10.8).
+const (
+	RoleAlertListRead = "ALERT_LIST_READ"
+	RoleAppsRead      = "APPS_READ"
+)
+
+var methodRole = map[string]string{
+	"alert.list": RoleAlertListRead,
+	"app.query":  RoleAppsRead,
+}
+
+// Options configure a Server.
+type Options struct {
+	Username string   // default "mcp-reader"
+	APIKey   string   // default "1-testkey"
+	Roles    []string // nil means both read roles
+	// AuthDelay mimics the middleware sleeping on a bad key.
+	AuthDelay time.Duration
+}
+
+// Server is a running fake. Create with New; it listens on a loopback port
+// with a self-signed certificate.
+type Server struct {
+	opts Options
+	cert tls.Certificate
+
+	mu      sync.Mutex
+	srv     *httptest.Server
+	addr    string
+	conns   map[*conn]struct{}
+	alerts  map[string]map[string]any
+	order   []string
+	apps    map[string]map[string]any
+	seq     int
+	latency time.Duration
+	roles   map[string]bool
+
+	beforeList func()
+	logins     int
+	badLogins  int
+	denied     []string // methods refused for lack of a role
+	subscribes int
+}
+
+type conn struct {
+	ws         *websocket.Conn
+	subscribed bool
+	authed     bool
+	wmu        sync.Mutex
+}
+
+// New starts a server. Close it with Close (tests: defer s.Close()).
+func New(opts Options) *Server {
+	if opts.Username == "" {
+		opts.Username = "mcp-reader"
+	}
+	if opts.APIKey == "" {
+		opts.APIKey = "1-testkey"
+	}
+	s := &Server{
+		opts:   opts,
+		conns:  map[*conn]struct{}{},
+		alerts: map[string]map[string]any{},
+		apps:   map[string]map[string]any{},
+		cert:   selfSigned(),
+	}
+	s.SetRoles(opts.Roles...)
+	s.start("127.0.0.1:0")
+	return s
+}
+
+// URL is the endpoint to give the client, e.g. wss://127.0.0.1:PORT/api/current.
+func (s *Server) URL() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return "wss://" + s.addr + "/api/current"
+}
+
+// Fingerprint is the SHA-256 of the server certificate, hex.
+func (s *Server) Fingerprint() string {
+	sum := sha256.Sum256(s.cert.Certificate[0])
+	return hex.EncodeToString(sum[:])
+}
+
+// Username and APIKey are the credentials the server accepts.
+func (s *Server) Username() string { return s.opts.Username }
+func (s *Server) APIKey() string   { return s.opts.APIKey }
+
+func (s *Server) start(addr string) {
+	h := http.NewServeMux()
+	h.HandleFunc("/api/current", s.handle)
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		panic(err)
+	}
+	srv := httptest.NewUnstartedServer(h)
+	srv.Listener.Close()
+	srv.Listener = l
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{s.cert}}
+	srv.StartTLS()
+	s.mu.Lock()
+	s.srv, s.addr = srv, l.Addr().String()
+	s.mu.Unlock()
+}
+
+// Close shuts the server down for good.
+func (s *Server) Close() { s.Stop() }
+
+// Stop drops every connection and stops listening (a NAS reboot, part one).
+func (s *Server) Stop() {
+	s.mu.Lock()
+	srv := s.srv
+	s.srv = nil
+	cs := s.connsLocked()
+	s.mu.Unlock()
+	for _, c := range cs {
+		c.ws.CloseNow()
+	}
+	if srv != nil {
+		srv.CloseClientConnections()
+		srv.Close()
+	}
+}
+
+// Restart listens again on the same address with the same certificate and
+// the same alert and app state. Stop must have been called.
+func (s *Server) Restart() {
+	s.mu.Lock()
+	addr := s.addr
+	s.mu.Unlock()
+	s.start(addr)
+}
+
+// DropConnections closes every client connection but keeps listening.
+func (s *Server) DropConnections() {
+	s.mu.Lock()
+	cs := s.connsLocked()
+	s.mu.Unlock()
+	for _, c := range cs {
+		c.ws.CloseNow()
+	}
+}
+
+func (s *Server) connsLocked() []*conn {
+	cs := make([]*conn, 0, len(s.conns))
+	for c := range s.conns {
+		cs = append(cs, c)
+	}
+	return cs
+}
+
+// SetRoles sets the roles the API key's user holds; none given = both read
+// roles. Takes effect on the next request.
+func (s *Server) SetRoles(roles ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if roles == nil {
+		roles = []string{RoleAlertListRead, RoleAppsRead}
+	}
+	s.roles = map[string]bool{}
+	for _, r := range roles {
+		s.roles[r] = true
+	}
+}
+
+// SetLatency delays every response.
+func (s *Server) SetLatency(d time.Duration) {
+	s.mu.Lock()
+	s.latency = d
+	s.mu.Unlock()
+}
+
+// Stats: counters for assertions.
+type Stats struct {
+	Logins, BadLogins, Subscribes int
+	Denied                        []string
+	Connections                   int
+}
+
+func (s *Server) Stats() Stats {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return Stats{s.logins, s.badLogins, s.subscribes, append([]string(nil), s.denied...), len(s.conns)}
+}
+
+// ---- scripting: alerts ----
+
+// AddAlert adds an alert and notifies subscribers (ADDED). klass identifies
+// the kind; the returned id is the alert's id.
+func (s *Server) AddAlert(klass, level, text string) string {
+	s.mu.Lock()
+	s.seq++
+	id := fmt.Sprintf("alert-%d", s.seq)
+	now := time.Now().UnixMilli()
+	a := map[string]any{
+		"id": id, "uuid": id + "-uuid", "source": "", "klass": klass,
+		"args": map[string]any{"detail": text}, "node": "Controller A",
+		"key": `"` + id + `"`, "datetime": map[string]any{"$date": now},
+		"last_occurrence": map[string]any{"$date": now}, "dismissed": false,
+		"mail": nil, "text": text, "level": level, "formatted": text, "one_shot": false,
+	}
+	s.alerts[id] = a
+	s.order = append(s.order, id)
+	s.mu.Unlock()
+	s.broadcast("ADDED", id, a)
+	return id
+}
+
+// SetLevel changes an alert's level (CHANGED).
+func (s *Server) SetLevel(id, level string) {
+	s.change(id, func(a map[string]any) { a["level"] = level })
+}
+
+// Dismiss marks an alert dismissed (CHANGED).
+func (s *Server) Dismiss(id string) { s.change(id, func(a map[string]any) { a["dismissed"] = true }) }
+
+// Reoccur bumps last_occurrence (CHANGED).
+func (s *Server) Reoccur(id string) {
+	s.change(id, func(a map[string]any) { a["last_occurrence"] = map[string]any{"$date": time.Now().UnixMilli()} })
+}
+
+func (s *Server) change(id string, f func(map[string]any)) {
+	s.mu.Lock()
+	a, ok := s.alerts[id]
+	if !ok {
+		s.mu.Unlock()
+		return
+	}
+	f(a)
+	cp := cloneMap(a)
+	s.mu.Unlock()
+	s.broadcast("CHANGED", id, cp)
+}
+
+// Clear removes an alert (REMOVED).
+func (s *Server) Clear(id string) {
+	s.mu.Lock()
+	if _, ok := s.alerts[id]; !ok {
+		s.mu.Unlock()
+		return
+	}
+	delete(s.alerts, id)
+	for i, o := range s.order {
+		if o == id {
+			s.order = append(s.order[:i], s.order[i+1:]...)
+			break
+		}
+	}
+	s.mu.Unlock()
+	s.broadcast("REMOVED", id, nil)
+}
+
+// AddAlertQuietly adds an alert without an event: for changes that happen
+// "while the client was away".
+func (s *Server) AddAlertQuietly(klass, level, text string) string {
+	s.mu.Lock()
+	s.seq++
+	id := fmt.Sprintf("alert-%d", s.seq)
+	now := time.Now().UnixMilli()
+	s.alerts[id] = map[string]any{
+		"id": id, "uuid": id + "-uuid", "source": "", "klass": klass, "args": nil,
+		"node": "Controller A", "key": `"` + id + `"`,
+		"datetime": map[string]any{"$date": now}, "last_occurrence": map[string]any{"$date": now},
+		"dismissed": false, "mail": nil, "text": text, "level": level, "formatted": text, "one_shot": false,
+	}
+	s.order = append(s.order, id)
+	s.mu.Unlock()
+	return id
+}
+
+// ClearQuietly removes an alert without an event.
+func (s *Server) ClearQuietly(id string) {
+	s.mu.Lock()
+	delete(s.alerts, id)
+	for i, o := range s.order {
+		if o == id {
+			s.order = append(s.order[:i], s.order[i+1:]...)
+			break
+		}
+	}
+	s.mu.Unlock()
+}
+
+// BeforeList sets a hook that runs on every alert.list request after the
+// request is read and before the reply is built, with no lock held. Events
+// the hook emits reach a subscribed client before the list does.
+func (s *Server) BeforeList(f func()) {
+	s.mu.Lock()
+	s.beforeList = f
+	s.mu.Unlock()
+}
+
+// ---- scripting: apps ----
+
+// SetApp installs or replaces an app with no update pending.
+func (s *Server) SetApp(name, version string) {
+	s.mu.Lock()
+	s.apps[name] = map[string]any{
+		"name": name, "id": name, "state": "RUNNING", "upgrade_available": false,
+		"image_updates_available": false, "latest_version": nil, "version": version,
+		"human_version": version + "_1.0", "custom_app": false, "migrated": false,
+	}
+	s.mu.Unlock()
+}
+
+// OfferUpdate makes a catalog update available (upgrade_available, latest_version).
+func (s *Server) OfferUpdate(name, latest string) {
+	s.mu.Lock()
+	if a, ok := s.apps[name]; ok {
+		a["upgrade_available"], a["latest_version"] = true, latest
+	}
+	s.mu.Unlock()
+}
+
+// OfferImageUpdate flags an image-only update.
+func (s *Server) OfferImageUpdate(name string) {
+	s.mu.Lock()
+	if a, ok := s.apps[name]; ok {
+		a["image_updates_available"] = true
+	}
+	s.mu.Unlock()
+}
+
+// ApplyUpdate completes an update cycle: installed version moves to latest
+// (if offered) and both flags clear.
+func (s *Server) ApplyUpdate(name string) {
+	s.mu.Lock()
+	if a, ok := s.apps[name]; ok {
+		if l, ok := a["latest_version"].(string); ok {
+			a["version"], a["human_version"] = l, l+"_1.0"
+		}
+		a["upgrade_available"], a["image_updates_available"], a["latest_version"] = false, false, nil
+	}
+	s.mu.Unlock()
+}
+
+// ---- scripting: bad frames ----
+
+// SendRaw writes one text frame, as is, to every connection (garbage,
+// oversized frames, ...).
+func (s *Server) SendRaw(payload []byte) {
+	s.mu.Lock()
+	cs := s.connsLocked()
+	s.mu.Unlock()
+	for _, c := range cs {
+		c.write(payload)
+	}
+}
+
+// ---- wire ----
+
+func (c *conn) write(b []byte) {
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = c.ws.Write(ctx, websocket.MessageText, b)
+}
+
+func (s *Server) broadcast(kind, id string, fields map[string]any) {
+	params := map[string]any{"msg": strings.ToLower(kind), "collection": "alert.list", "id": id}
+	if fields != nil {
+		params["fields"] = fields
+	}
+	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": "collection_update", "params": params})
+	s.mu.Lock()
+	var cs []*conn
+	for c := range s.conns {
+		if c.subscribed {
+			cs = append(cs, c)
+		}
+	}
+	s.mu.Unlock()
+	for _, c := range cs {
+		c.write(b)
+	}
+}
+
+func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
+	ws, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	ws.SetReadLimit(1 << 20)
+	c := &conn{ws: ws}
+	s.mu.Lock()
+	s.conns[c] = struct{}{}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.conns, c)
+		s.mu.Unlock()
+		ws.CloseNow()
+	}()
+	for {
+		_, data, err := ws.Read(r.Context())
+		if err != nil {
+			return
+		}
+		var req struct {
+			ID     json.RawMessage   `json:"id"`
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		if json.Unmarshal(data, &req) != nil {
+			continue
+		}
+		result, rerr := s.dispatch(c, req.Method, req.Params)
+		s.mu.Lock()
+		lat := s.latency
+		s.mu.Unlock()
+		if lat > 0 {
+			time.Sleep(lat)
+		}
+		resp := map[string]any{"jsonrpc": "2.0", "id": req.ID}
+		if rerr != nil {
+			resp["error"] = rerr
+		} else {
+			resp["result"] = result
+		}
+		b, _ := json.Marshal(resp)
+		c.write(b)
+	}
+}
+
+func rpcErr(code int, msg, errname string) map[string]any {
+	return map[string]any{"code": code, "message": msg, "data": map[string]any{"errname": errname}}
+}
+
+func (s *Server) dispatch(c *conn, method string, params []json.RawMessage) (any, map[string]any) {
+	switch method {
+	case "auth.login_ex":
+		var p struct {
+			Mechanism, Username string
+			APIKey              string `json:"api_key"`
+		}
+		if len(params) == 1 {
+			_ = json.Unmarshal(params[0], &p)
+		}
+		s.mu.Lock()
+		ok := p.Mechanism == "API_KEY_PLAIN" && p.Username == s.opts.Username && p.APIKey == s.opts.APIKey
+		if ok {
+			s.logins++
+		} else {
+			s.badLogins++
+		}
+		s.mu.Unlock()
+		if !ok {
+			time.Sleep(s.opts.AuthDelay)
+			return map[string]any{"response_type": "AUTH_ERR"}, nil
+		}
+		c.authed = true
+		return map[string]any{"response_type": "SUCCESS", "user_info": map[string]any{"pw_name": p.Username}}, nil
+	case "core.subscribe":
+		if !c.authed {
+			return nil, rpcErr(-32001, "Not authenticated", "EACCES")
+		}
+		var name string
+		if len(params) == 1 {
+			_ = json.Unmarshal(params[0], &name)
+		}
+		if name != "alert.list" {
+			return nil, rpcErr(-32602, "unknown event", "EINVAL")
+		}
+		s.mu.Lock()
+		c.subscribed = true
+		s.subscribes++
+		s.mu.Unlock()
+		return "sub-1", nil
+	}
+	role, known := methodRole[method]
+	if !known {
+		return nil, rpcErr(-32601, "Method does not exist", "ENOMETHOD")
+	}
+	if !c.authed {
+		return nil, rpcErr(-32001, "Not authenticated", "EACCES")
+	}
+	if method == "alert.list" {
+		s.mu.Lock()
+		hook := s.beforeList
+		s.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.roles[role] {
+		s.denied = append(s.denied, method)
+		return nil, rpcErr(-32001, "Not authorized", "EACCES")
+	}
+	switch method {
+	case "alert.list":
+		out := make([]map[string]any, 0, len(s.order))
+		for _, id := range s.order {
+			out = append(out, cloneMap(s.alerts[id]))
+		}
+		return out, nil
+	default: // app.query
+		out := make([]map[string]any, 0, len(s.apps))
+		for _, a := range s.apps {
+			out = append(out, cloneMap(a))
+		}
+		return out, nil
+	}
+}
+
+func cloneMap(m map[string]any) map[string]any {
+	c := make(map[string]any, len(m))
+	for k, v := range m {
+		c[k] = v
+	}
+	return c
+}

@@ -99,6 +99,13 @@ The container is both the MCP resource server and its own minimal authorization 
   - TrueNAS itself checks catalog and image updates once a day (`docker.state.periodic_check`, 86400 s).
   - The server rereads apps when the `AppUpdate` alert changes, plus a safety poll every 6 h (D8).
 - **Resilience:** reconnect with jittered exponential backoff, capped at 5 min. Failed logins back off (the middleware sleeps 1–2 s on bad keys).
+- **Implementation notes (`internal/truenas`, #3):**
+  - Pinning is a `VerifyConnection` check of the leaf certificate's SHA-256; the chain is not validated. A missing or malformed pin is a config error.
+  - Order on connect: login, `core.subscribe("alert.list")`, then `alert.list`. Events that arrive during the list are replayed over it.
+  - `collection_update` names its kind `msg` (added/changed/removed) on the wire; the client accepts `event` too, case-insensitively.
+  - A frame that is not valid JSON-RPC 2.0, a binary frame, or one over 8 MiB ends the session; the reconnect resyncs.
+  - Consumer interface: `Run(ctx)`, `Snapshot() (alerts, gen, State{Synced, Connected, LastSync})` (the state is read atomically with the alerts; after a disconnect the last alerts are returned with `Connected` false, so stale is never mistaken for live: use `State.Live()`), `Events()` (hints: `EventResync` after each sync, then added/changed/removed; a lagging consumer loses events, never the snapshot), `Apps(ctx)`, `Status()`.
+  - Toolchain: `go.mod` pins `toolchain go1.27.5` so local runs and CI both get the fixed standard library (govulncheck).
 
 ## 5. MCP tools and output contract
 
