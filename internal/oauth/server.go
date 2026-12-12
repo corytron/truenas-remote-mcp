@@ -18,6 +18,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
@@ -52,13 +53,23 @@ type Config struct {
 	// TrustedProxyHeader names a header set by the trusted edge that carries
 	// the client IP; empty means use the TCP peer only.
 	TrustedProxyHeader string
+	// TrustedProxyCIDRs are the peers allowed to set that header (the VPS
+	// tunnel address, for example). Required when the header is set.
+	TrustedProxyCIDRs []netip.Prefix
 	// RateLimit is requests per second and burst for owner paths.
 	RateLimit float64
 	Burst     int
-	AccessTTL time.Duration // default 15 min
-	CodeTTL   time.Duration // default 60 s
-	Now       func() time.Time
-	Log       *slog.Logger
+	// TokenRateLimit and TokenBurst are a coarse per-IP limit for /token and
+	// /revoke (defaults 20/s, burst 100: Anthropic's egress is shared).
+	TokenRateLimit float64
+	TokenBurst     int
+	// RefreshGrace is how long a rotated-out refresh token may be presented
+	// again without being treated as reuse (default 10 s).
+	RefreshGrace time.Duration
+	AccessTTL    time.Duration // default 15 min
+	CodeTTL      time.Duration // default 60 s
+	Now          func() time.Time
+	Log          *slog.Logger
 }
 
 // TokenInfo describes a verified access token.
@@ -89,6 +100,7 @@ type Server struct {
 	cfg     Config
 	cimd    *cimdResolver
 	limiter *RateLimiter
+	tokLim  *RateLimiter
 	log     *slog.Logger
 }
 
@@ -123,13 +135,23 @@ func New(cfg Config) (*Server, error) {
 	if cfg.RateLimit == 0 {
 		cfg.RateLimit, cfg.Burst = 2, 20
 	}
+	if cfg.TrustedProxyHeader != "" && len(cfg.TrustedProxyCIDRs) == 0 {
+		return nil, errors.New("oauth: TrustedProxyHeader requires TrustedProxyCIDRs")
+	}
+	if cfg.TokenRateLimit == 0 {
+		cfg.TokenRateLimit, cfg.TokenBurst = 20, 100
+	}
+	if cfg.RefreshGrace == 0 {
+		cfg.RefreshGrace = 10 * time.Second
+	}
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
 	}
 	cfg.CIMD.Now = cfg.Now
 	s := &Server{cfg: cfg, cimd: newCIMDResolver(cfg.CIMD), log: cfg.Log,
-		limiter: NewRateLimiter(cfg.RateLimit, cfg.Burst, cfg.TrustedProxyHeader)}
-	s.limiter.now = cfg.Now
+		limiter: NewRateLimiter(cfg.RateLimit, cfg.Burst, cfg.TrustedProxyHeader, cfg.TrustedProxyCIDRs),
+		tokLim:  NewRateLimiter(cfg.TokenRateLimit, cfg.TokenBurst, cfg.TrustedProxyHeader, cfg.TrustedProxyCIDRs)}
+	s.limiter.now, s.tokLim.now = cfg.Now, cfg.Now
 	return s, nil
 }
 
@@ -143,9 +165,25 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /authorize", s.limiter.Middleware(http.HandlerFunc(s.handleAuthorize)))
 	mux.Handle("POST /consent", s.limiter.Middleware(http.HandlerFunc(s.handleConsent)))
 	mux.Handle("POST /login/finish", s.limiter.Middleware(http.HandlerFunc(s.handleLoginFinish)))
-	mux.HandleFunc("POST /token", s.handleToken)
-	mux.HandleFunc("POST /revoke", s.handleRevoke)
+	mux.Handle("POST /token", s.tokLim.Middleware(http.HandlerFunc(s.handleToken)))
+	mux.Handle("POST /revoke", s.tokLim.Middleware(http.HandlerFunc(s.handleRevoke)))
 	return mux
+}
+
+// Run purges expired codes and access tokens every minute until ctx ends.
+func (s *Server) Run(ctx context.Context) {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if err := s.cfg.Store.Purge(s.cfg.Now()); err != nil {
+				s.log.Error("oauth: purge", "err", err)
+			}
+		}
+	}
 }
 
 // RateLimiter exposes the owner-path limiter so part 2's routes share it.
@@ -364,6 +402,7 @@ var errTmpl = template.Must(template.New("err").Parse(
 var consentTmpl = template.Must(template.New("consent").Parse(`<!doctype html><meta charset="utf-8">
 <title>Authorize access</title>
 <h1>Authorize access</h1>
+<p><strong>Only approve if you just clicked Connect in your own claude.ai. Anyone can send you this link.</strong></p>
 <p>The application at <strong>{{.Origin}}</strong> asks to read this server's TrueNAS status.</p>
 <p>Scopes: {{range .Scopes}}<code>{{.}}</code> {{end}}</p>
 <form method="post" action="/consent">
@@ -464,10 +503,23 @@ func (s *Server) handleLoginFinish(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "sign-in failed", http.StatusUnauthorized)
 		return
 	}
-	if !strings.HasPrefix(to, "/") || strings.HasPrefix(to, "//") || strings.Contains(to, "\\") {
-		to = "/"
-	}
+	to = safeLocalPath(to)
 	http.Redirect(w, r, to, http.StatusSeeOther)
+}
+
+// safeLocalPath returns to if it is a plain local path (no scheme, host,
+// control characters or backslashes, one leading slash), else "/". Browsers
+// strip tabs and newlines from URLs, so those must never reach a Location.
+func safeLocalPath(to string) string {
+	if to == "" || strings.ContainsFunc(to, func(r rune) bool { return r < 0x20 || r == 0x7f || r == '\\' }) {
+		return "/"
+	}
+	u, err := url.Parse(to)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.User != nil ||
+		!strings.HasPrefix(to, "/") || strings.HasPrefix(to, "//") || strings.HasPrefix(u.Path, "//") {
+		return "/"
+	}
+	return to
 }
 
 // ---- /token ----
@@ -508,8 +560,7 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 		tokenError(w, e)
 		return
 	}
-	_ = s.cfg.Store.Purge(s.cfg.Now())
-	ip := clientIP(r, s.cfg.TrustedProxyHeader)
+	ip := clientIP(r, s.cfg.TrustedProxyHeader, s.cfg.TrustedProxyCIDRs)
 	var resp *tokenResponse
 	switch p["grant_type"] {
 	case "authorization_code":
@@ -551,8 +602,7 @@ func (s *Server) grantCode(p map[string]string, ip string) (*tokenResponse, *oau
 	if !found {
 		return nil, bad
 	}
-	if reused { // replay: kill whatever the first use created
-		_, _ = s.cfg.Store.RevokeFamily(rec.FamilyID)
+	if reused { // the store has revoked whatever the first use created
 		s.log.Warn("oauth: authorization code replayed; family revoked", "family", rec.FamilyID)
 		return nil, bad
 	}
@@ -572,7 +622,9 @@ func (s *Server) grantCode(p map[string]string, ip string) (*tokenResponse, *oau
 	acc, _, ref, _, resp := s.mint(rec.FamilyID, rec.ClientID, rec.Scope)
 	fam := Family{ID: rec.FamilyID, ClientID: rec.ClientID, ClientOrigin: origin, Scope: rec.Scope,
 		Resource: rec.Resource, Created: now, LastUsed: now, LastIP: ip}
-	if err := s.cfg.Store.PutGrant(fam, ref, acc); err != nil {
+	if err := s.cfg.Store.PutGrant(rec.Hash, fam, ref, acc); errors.Is(err, ErrCodeRevoked) {
+		return nil, bad
+	} else if err != nil {
 		s.log.Error("oauth: put grant", "err", err)
 		return nil, errInternal
 	}
@@ -618,7 +670,7 @@ func (s *Server) grantRefresh(p map[string]string, ip string) (*tokenResponse, *
 		scope = strings.Join(req, " ")
 	}
 	acc, _, next, _, resp := s.mint(fam.ID, fam.ClientID, scope)
-	res, err := s.cfg.Store.RotateRefresh(hashToken(tok), next, acc, s.cfg.Now(), ip)
+	res, err := s.cfg.Store.RotateRefresh(hashToken(tok), next, acc, s.cfg.Now(), ip, s.cfg.RefreshGrace)
 	if err != nil {
 		s.log.Error("oauth: rotate refresh", "err", err)
 		return nil, errInternal

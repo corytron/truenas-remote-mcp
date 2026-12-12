@@ -23,9 +23,12 @@ import (
 
 // CIMDConfig configures Client ID Metadata Document resolution (design §3.2).
 type CIMDConfig struct {
-	// AllowedHosts are the exact URL hosts (host or host:port, lowercase) a
-	// client_id may use, for example "claude.ai".
-	AllowedHosts []string
+	// Clients are the exact client_id URLs that may be used (design §3.2).
+	// There is no host-level trust: a different path on an allowed host is
+	// refused before any fetch.
+	Clients []AllowedClient
+	// LookupNetIP overrides name resolution (tests only).
+	LookupNetIP func(ctx context.Context, host string) ([]netip.Addr, error)
 	// IPAllowed decides whether a resolved address may be dialled. Nil means
 	// public addresses only (the production guard); tests may widen it.
 	IPAllowed func(netip.Addr) bool
@@ -43,6 +46,27 @@ const (
 	cimdMaxCache = 24 * time.Hour
 	cimdDefCache = time.Hour
 )
+
+// AllowedClient is one allowlisted client_id URL. When RedirectURIs is set,
+// only those exact URIs (from the ones the document lists) are ever accepted,
+// so a changed document cannot widen the redirect set.
+type AllowedClient struct {
+	ID           string
+	RedirectURIs []string
+}
+
+// ClaudeHostedCallback is the one callback claude.ai's connector uses.
+const ClaudeHostedCallback = "https://claude.ai/api/mcp/auth_callback"
+
+// DefaultClients are the built-in allowlist entries (design §3.2). The
+// hosted claude.ai client_id is a placeholder until captured at first connect
+// (open item O1); replace it with the exact value from the first request.
+func DefaultClients() []AllowedClient {
+	return []AllowedClient{
+		{ID: "https://claude.ai/oauth/PLACEHOLDER-captured-at-first-connect-O1", RedirectURIs: []string{ClaudeHostedCallback}},
+		{ID: "https://claude.ai/oauth/claude-code-client-metadata", RedirectURIs: []string{"http://localhost/callback", "http://127.0.0.1/callback"}},
+	}
+}
 
 // Client is a validated CIMD client.
 type Client struct {
@@ -64,7 +88,14 @@ type cimdResolver struct {
 	cache  map[string]cimdEntry
 }
 
-var errClient = errors.New("invalid client")
+var (
+	errClient     = errors.New("invalid client")
+	errNotAllowed = fmt.Errorf("%w: client_id is not on the allowlist", errClient)
+	errIPBlocked  = errors.New("cimd: address is not allowed")
+	errMismatch   = fmt.Errorf("%w: document client_id does not equal its URL", errClient)
+	errTooLarge   = fmt.Errorf("%w: metadata document over 64 KiB", errClient)
+	errStatus     = fmt.Errorf("%w: metadata document status is not 200 (redirects are not followed)", errClient)
+)
 
 func newCIMDResolver(cfg CIMDConfig) *cimdResolver {
 	if cfg.IPAllowed == nil {
@@ -83,7 +114,7 @@ func newCIMDResolver(cfg CIMDConfig) *cimdResolver {
 		Control: func(_, address string, _ syscall.RawConn) error {
 			ap, err := netip.ParseAddrPort(address)
 			if err != nil || !cfg.IPAllowed(ap.Addr().Unmap()) {
-				return fmt.Errorf("cimd: address %s is not allowed", address)
+				return fmt.Errorf("%w: %s", errIPBlocked, address)
 			}
 			return nil
 		},
@@ -91,24 +122,41 @@ func newCIMDResolver(cfg CIMDConfig) *cimdResolver {
 	tr := &http.Transport{
 		Proxy: nil, // never via an environment proxy
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			host, _, err := net.SplitHostPort(addr)
+			host, port, err := net.SplitHostPort(addr)
 			if err != nil {
 				return nil, err
 			}
 			if ip, err := netip.ParseAddr(host); err == nil { // literal
 				if !cfg.IPAllowed(ip.Unmap()) {
-					return nil, fmt.Errorf("cimd: address %s is not allowed", host)
+					return nil, fmt.Errorf("%w: %s", errIPBlocked, host)
 				}
 			} else {
-				ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+				lookup := cfg.LookupNetIP
+				if lookup == nil {
+					lookup = func(ctx context.Context, h string) ([]netip.Addr, error) {
+						return net.DefaultResolver.LookupNetIP(ctx, "ip", h)
+					}
+				}
+				ips, err := lookup(ctx, host)
 				if err != nil {
 					return nil, err
 				}
 				for _, ip := range ips { // any private answer rejects the name
 					if !cfg.IPAllowed(ip.Unmap()) {
-						return nil, fmt.Errorf("cimd: %s resolves to a disallowed address", host)
+						return nil, fmt.Errorf("%w: %s resolves to a disallowed address", errIPBlocked, host)
 					}
 				}
+				// Dial the addresses just checked, not the name again, so a
+				// second DNS answer cannot differ; Control re-checks anyway.
+				var lastErr error = errors.New("cimd: no addresses")
+				for _, ip := range ips {
+					c, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+					if err == nil {
+						return c, nil
+					}
+					lastErr = err
+				}
+				return nil, lastErr
 			}
 			return dialer.DialContext(ctx, network, addr)
 		},
@@ -127,26 +175,30 @@ func newCIMDResolver(cfg CIMDConfig) *cimdResolver {
 	}
 }
 
-// parseClientID checks the syntax and allowlist of a client_id URL.
-func (r *cimdResolver) parseClientID(id string) (*url.URL, error) {
-	if len(id) > 512 {
-		return nil, fmt.Errorf("%w: client_id too long", errClient)
+// allowed finds the exact allowlist entry for id and syntax-checks the URL.
+func (r *cimdResolver) allowed(id string) (*url.URL, AllowedClient, error) {
+	var ent AllowedClient
+	found := false
+	for _, c := range r.cfg.Clients {
+		if c.ID == id { // exact, case-sensitive string comparison
+			ent, found = c, true
+			break
+		}
+	}
+	if !found {
+		return nil, ent, errNotAllowed
 	}
 	u, err := url.Parse(id)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil ||
-		u.Fragment != "" || u.RawQuery != "" || u.Path == "" || u.Path == "/" ||
-		strings.Contains(u.Path, "/./") || strings.Contains(u.Path, "/../") {
-		return nil, fmt.Errorf("%w: client_id must be an https URL with a path", errClient)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" ||
+		u.RawQuery != "" || u.Path == "" || u.Path == "/" || u.Port() != "" && u.Hostname() == "" {
+		return nil, ent, fmt.Errorf("%w: client_id must be an https URL with a path", errClient)
 	}
-	if !slices.Contains(r.cfg.AllowedHosts, strings.ToLower(u.Host)) {
-		return nil, fmt.Errorf("%w: client_id host is not allowed", errClient)
-	}
-	return u, nil
+	return u, ent, nil
 }
 
 // Resolve returns the validated client for clientID, from cache or fetched.
 func (r *cimdResolver) Resolve(ctx context.Context, clientID string) (Client, error) {
-	u, err := r.parseClientID(clientID)
+	u, ent, err := r.allowed(clientID)
 	if err != nil {
 		return Client{}, err
 	}
@@ -166,18 +218,21 @@ func (r *cimdResolver) Resolve(ctx context.Context, clientID string) (Client, er
 	req.Header.Set("Accept", "application/json")
 	resp, err := r.client.Do(req)
 	if err != nil {
-		return Client{}, fmt.Errorf("%w: fetching metadata document failed", errClient)
+		return Client{}, fmt.Errorf("%w: fetching metadata document failed: %w", errClient, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK { // includes every redirect
-		return Client{}, fmt.Errorf("%w: metadata document status %d", errClient, resp.StatusCode)
+		return Client{}, fmt.Errorf("%w: %d", errStatus, resp.StatusCode)
 	}
 	if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); mt != "application/json" {
 		return Client{}, fmt.Errorf("%w: metadata document is not JSON", errClient)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, cimdMaxBody+1))
-	if err != nil || len(body) > cimdMaxBody {
-		return Client{}, fmt.Errorf("%w: metadata document unreadable or over 64 KiB", errClient)
+	if err != nil {
+		return Client{}, fmt.Errorf("%w: metadata document unreadable", errClient)
+	}
+	if len(body) > cimdMaxBody {
+		return Client{}, errTooLarge
 	}
 	var doc struct {
 		ClientID     string   `json:"client_id"`
@@ -190,7 +245,7 @@ func (r *cimdResolver) Resolve(ctx context.Context, clientID string) (Client, er
 		return Client{}, fmt.Errorf("%w: metadata document is not valid JSON", errClient)
 	}
 	if doc.ClientID != clientID {
-		return Client{}, fmt.Errorf("%w: document client_id does not equal its URL", errClient)
+		return Client{}, errMismatch
 	}
 	if doc.ClientName == "" || len(doc.RedirectURIs) == 0 || len(doc.RedirectURIs) > 16 ||
 		doc.ClientSecret != "" || (doc.AuthMethod != "" && doc.AuthMethod != "none") {
@@ -201,7 +256,19 @@ func (r *cimdResolver) Resolve(ctx context.Context, clientID string) (Client, er
 			return Client{}, fmt.Errorf("%w: bad redirect_uri in document", errClient)
 		}
 	}
-	c := Client{ID: clientID, Name: doc.ClientName, Origin: u.Host, RedirectURIs: doc.RedirectURIs}
+	uris := doc.RedirectURIs
+	if len(ent.RedirectURIs) > 0 { // pinned: the document can only narrow
+		uris = nil
+		for _, ru := range doc.RedirectURIs {
+			if slices.Contains(ent.RedirectURIs, ru) {
+				uris = append(uris, ru)
+			}
+		}
+		if len(uris) == 0 {
+			return Client{}, fmt.Errorf("%w: document lists none of the pinned redirect URIs", errClient)
+		}
+	}
+	c := Client{ID: clientID, Name: doc.ClientName, Origin: u.Host, RedirectURIs: uris}
 	if ttl := cacheTTL(resp.Header.Get("Cache-Control")); ttl > 0 {
 		r.mu.Lock()
 		if len(r.cache) > 256 {
@@ -284,7 +351,7 @@ func redirectMatches(registered []string, got string) bool {
 var blockedPrefixes = func() []netip.Prefix {
 	var out []netip.Prefix
 	for _, s := range []string{
-		"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15",
+		"0.0.0.0/8", "100.64.0.0/10", "192.88.99.0/24", "::/96", "64:ff9b:1::/48", "2001::/23", "3fff::/20", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15",
 		"198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "64:ff9b::/96", "100::/64",
 		"2001:db8::/32", "2002::/16", "fc00::/7",
 	} {

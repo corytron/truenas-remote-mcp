@@ -3,8 +3,11 @@ package oauth
 import (
 	"context"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -106,6 +109,11 @@ func endToEnd(t *testing.T, st Store) {
 		t.Fatalf("last used not updated: %+v", ss[0])
 	}
 
+	// A retry inside the grace window is not reuse; after it, reuse kills the family.
+	if status, out := e.refresh(rt); status != 200 || str(out, "refresh_token") == str(tok2, "refresh_token") {
+		t.Fatalf("grace retry: %d %v", status, out)
+	}
+	e.advance(11 * time.Second)
 	// Reuse of the rotated-out token revokes the family, including the newest tokens.
 	if status, out := e.refresh(rt); status != 400 || out["error"] != "invalid_grant" {
 		t.Fatalf("reuse: %d %v", status, out)
@@ -235,10 +243,13 @@ func TestTokenNegatives(t *testing.T) {
 	e := newEnv(t, NewMemStore())
 	grant := func(name string, mods map[string]string) {
 		t.Helper()
-		if s, out := e.exchange(e.getCode(nil), mods); s != 400 {
-			t.Fatalf("%s: want 400, got %d %v", name, s, out)
-		} else if out["error"] == "" {
-			t.Fatalf("%s: no error code", name)
+		s, out := e.exchange(e.getCode(nil), mods)
+		want := "invalid_grant"
+		if name == "short verifier" {
+			want = "invalid_request"
+		}
+		if s != 400 || out["error"] != want {
+			t.Fatalf("%s: want 400 %s, got %d %v", name, want, s, out)
 		}
 	}
 	grant("wrong verifier", map[string]string{"code_verifier": strings.Repeat("w", 43)})
@@ -281,15 +292,20 @@ func TestTokenNegatives(t *testing.T) {
 	if s, out := e.token(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {str(tok, "refresh_token")}, "client_id": {"https://evil.example/c.json"}}); s != 400 || out["error"] != "invalid_grant" {
 		t.Fatalf("refresh wrong client: %d %v", s, out)
 	}
-	if s, out := e.token(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {str(tok, "refresh_token")}, "client_id": {e.clientID}, "scope": {"truenas:read admin"}}); s != 400 {
-		t.Fatalf("scope escalation: %d %v", s, out)
+	if s, out := e.token(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {str(tok, "refresh_token")}, "client_id": {e.clientID}, "scope": {"truenas:read admin"}}); s != 400 || out["error"] != "invalid_scope" {
+		t.Fatalf("unknown scope: %d %v", s, out)
+	}
+	// Widening beyond the grant: a truenas:read grant may not gain offline_access.
+	_, narrow := e.exchange(e.getCode(map[string]string{"scope": "truenas:read"}), nil)
+	if s, out := e.token(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {str(narrow, "refresh_token")}, "client_id": {e.clientID}, "scope": {"truenas:read offline_access"}}); s != 400 || out["error"] != "invalid_scope" {
+		t.Fatalf("scope widening: %d %v", s, out)
 	}
 }
 
 func TestVerifyWrongAudience(t *testing.T) {
 	st := NewMemStore()
 	e := newEnv(t, st)
-	st.PutGrant(Family{ID: "f"}, RefreshRecord{Hash: "r", FamilyID: "f"},
+	st.PutGrant("none", Family{ID: "f"}, RefreshRecord{Hash: "r", FamilyID: "f"},
 		AccessRecord{Hash: hashToken("tok"), FamilyID: "f", Audience: "https://other.example/mcp", Expires: e.now().Add(time.Hour)})
 	if _, err := e.srv.Verify("tok"); err == nil {
 		t.Fatal("token for another audience verified")
@@ -298,7 +314,7 @@ func TestVerifyWrongAudience(t *testing.T) {
 
 func TestOwnerPathRateLimit(t *testing.T) {
 	e := newEnv(t, NewMemStore())
-	l := NewRateLimiter(1, 3, "")
+	l := NewRateLimiter(1, 3, "", nil)
 	n := 0
 	for i := 0; i < 10; i++ {
 		if l.Allow("1.2.3.4") {
@@ -313,8 +329,21 @@ func TestOwnerPathRateLimit(t *testing.T) {
 	req, _ := http.NewRequest("GET", "/", nil)
 	req.RemoteAddr = "9.9.9.9:1"
 	req.Header.Set("X-Real-Ip", "1.1.1.1")
-	if clientIP(req, "") != "9.9.9.9" || clientIP(req, "X-Real-Ip") != "1.1.1.1" {
+	proxies := []netip.Prefix{netip.MustParsePrefix("9.9.9.0/24")}
+	if clientIP(req, "", nil) != "9.9.9.9" || clientIP(req, "X-Real-Ip", proxies) != "1.1.1.1" ||
+		clientIP(req, "X-Real-Ip", nil) != "9.9.9.9" {
 		t.Fatal("trusted header handling")
+	}
+	req.RemoteAddr = "8.8.8.8:1" // untrusted peer cannot set the header
+	if clientIP(req, "X-Real-Ip", proxies) != "8.8.8.8" {
+		t.Fatal("untrusted peer's header honoured")
+	}
+	if limitKey("2001:db8:1:2:3:4:5:6") != limitKey("2001:db8:1:2:ffff::1") || limitKey("2001:db8:1:3::1") == limitKey("2001:db8:1:2::1") || limitKey("1.2.3.4") != "1.2.3.4" {
+		t.Fatal("ipv6 /64 keying")
+	}
+	if _, err := New(Config{Issuer: e.as.URL, Resource: e.as.URL + "/mcp", Store: NewMemStore(),
+		Owner: fakeOwner{}, Sessions: mustMgr(), TrustedProxyHeader: "X-Real-Ip"}); err == nil {
+		t.Fatal("header without CIDRs accepted")
 	}
 }
 
@@ -357,4 +386,120 @@ func FuzzParseTokenForm(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestSafeLocalPath(t *testing.T) {
+	for in, want := range map[string]string{
+		"/authorize?a=b": "/authorize?a=b", "/x": "/x", "": "/",
+		"/\t/evil.example": "/", "\\evil": "/", "/\\evil": "/", "//evil.example": "/",
+		"/\n/evil.example": "/", "https://evil.example/": "/", "evil": "/", "/%09/evil": "/%09/evil",
+		"/\r\n/x": "/", "/a\x7f": "/", "/%2f/x": "/",
+	} {
+		if got := safeLocalPath(in); got != want {
+			t.Errorf("safeLocalPath(%q)=%q want %q", in, got, want)
+		}
+	}
+}
+
+func TestLoginFinishRedirect(t *testing.T) {
+	e := newEnv(t, NewMemStore())
+	for ret, want := range map[string]string{"/authorize?x=1": "/authorize?x=1", "/\t/evil.example": "/", "https://evil.example": "/", "\\evil": "/"} {
+		r, err := e.cl.PostForm(e.as.URL+"/login/finish", url.Values{"ok": {"1"}, "return": {ret}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.StatusCode != 303 || r.Header.Get("Location") != want {
+			t.Errorf("return %q: %d %q want %q", ret, r.StatusCode, r.Header.Get("Location"), want)
+		}
+	}
+	if r, _ := e.cl.PostForm(e.as.URL+"/login/finish", url.Values{"ok": {"0"}}); r.StatusCode != 401 {
+		t.Fatalf("failed login: %d", r.StatusCode)
+	}
+}
+
+func TestConsentWarning(t *testing.T) {
+	e := newEnv(t, NewMemStore())
+	e.login()
+	_, page := e.consent(e.authParams(nil))
+	if !strings.Contains(page, "Only approve if you just clicked Connect in your own claude.ai. Anyone can send you this link.") {
+		t.Fatal("warning missing")
+	}
+}
+
+// Concurrent exchanges of one code: exactly one wins, and the replay leaves
+// no live grant behind (the store revokes atomically).
+func TestConcurrentCodeExchange(t *testing.T) {
+	for name, mk := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, mk())
+			for round := 0; round < 20; round++ {
+				code := e.getCode(nil)
+				var wg sync.WaitGroup
+				var ok atomic.Int32
+				var mu sync.Mutex
+				var toks []string
+				for i := 0; i < 8; i++ {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						if s, out := e.exchange(code, nil); s == 200 {
+							ok.Add(1)
+							mu.Lock()
+							toks = append(toks, str(out, "access_token"))
+							mu.Unlock()
+						}
+					}()
+				}
+				wg.Wait()
+				if ok.Load() > 1 {
+					t.Fatalf("round %d: %d exchanges succeeded", round, ok.Load())
+				}
+				for _, at := range toks {
+					if _, err := e.srv.Verify(at); err == nil {
+						t.Fatalf("round %d: replayed code left a live token", round)
+					}
+				}
+			}
+		})
+	}
+}
+
+// Parallel refreshes with one token are all within grace: none is treated as
+// reuse, and the family stays alive.
+func TestConcurrentRefresh(t *testing.T) {
+	for name, mk := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, mk())
+			_, tok := e.exchange(e.getCode(nil), nil)
+			var wg sync.WaitGroup
+			var ok atomic.Int32
+			for i := 0; i < 8; i++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					if s, _ := e.refresh(str(tok, "refresh_token")); s == 200 {
+						ok.Add(1)
+					}
+				}()
+			}
+			wg.Wait()
+			if ok.Load() != 8 {
+				t.Fatalf("%d of 8 parallel refreshes succeeded", ok.Load())
+			}
+			if ss, _ := e.srv.ListSessions(context.Background()); len(ss) != 1 {
+				t.Fatalf("family lost: %d", len(ss))
+			}
+		})
+	}
+}
+
+func TestPinnedRedirects(t *testing.T) {
+	e := newEnv(t, NewMemStore())
+	id := e.cimd.URL + "/pinned.json"
+	if r := e.get("/authorize?" + e.authParams(map[string]string{"client_id": id, "redirect_uri": "https://evil.example/cb"}).Encode()); r.StatusCode != 400 {
+		t.Fatalf("unpinned redirect from document accepted: %d", r.StatusCode)
+	}
+	if r := e.get("/authorize?" + e.authParams(map[string]string{"client_id": id}).Encode()); r.StatusCode != 401 {
+		t.Fatalf("pinned redirect refused: %d", r.StatusCode)
+	}
 }

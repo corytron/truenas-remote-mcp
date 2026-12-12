@@ -76,6 +76,18 @@ func newEnv(t *testing.T, store Store) *env {
 	mux.HandleFunc("/redirect.json", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/client.json", http.StatusFound)
 	})
+	mux.HandleFunc("/valid-big.json", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		d := e.cimdDoc(e.cimd.URL + "/valid-big.json")
+		d["padding"] = strings.Repeat("a", 70<<10)
+		json.NewEncoder(w).Encode(d)
+	})
+	mux.HandleFunc("/pinned.json", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		d := e.cimdDoc(e.cimd.URL + "/pinned.json")
+		d["redirect_uris"] = []string{"https://evil.example/cb", testRedirect}
+		json.NewEncoder(w).Encode(d)
+	})
 	mux.HandleFunc("/big.json", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"client_name":"`+strings.Repeat("a", 70<<10)+`"}`)
@@ -94,13 +106,17 @@ func newEnv(t *testing.T, store Store) *env {
 		t.Fatal(err)
 	}
 	mgr.Now = e.now
-	host := strings.TrimPrefix(e.cimd.URL, "https://")
+	var clients []AllowedClient
+	for _, p := range []string{"/client.json", "/redirect.json", "/big.json", "/valid-big.json", "/pinned.json"} {
+		clients = append(clients, AllowedClient{ID: e.cimd.URL + p})
+	}
+	clients[4].RedirectURIs = []string{testRedirect}
 	e.srv, err = New(Config{
 		Issuer: e.as.URL, Resource: e.as.URL + "/mcp", Store: store,
 		Owner: fakeOwner{mgr}, Sessions: mgr, Now: e.now,
-		CIMD: CIMDConfig{AllowedHosts: []string{host}, RootCAs: pool,
+		CIMD: CIMDConfig{Clients: clients, RootCAs: pool,
 			IPAllowed: func(a netip.Addr) bool { return a.IsLoopback() }},
-		RateLimit: 1000, Burst: 1000,
+		RateLimit: 1000, Burst: 1000, TokenRateLimit: 100000, TokenBurst: 100000,
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -1,6 +1,7 @@
 package oauth
 
 import (
+	"errors"
 	"sync"
 	"time"
 )
@@ -17,6 +18,9 @@ type CodeRecord struct {
 	Scope       string
 	Expires     time.Time
 	Used        bool
+	// Revoked is set when the code was replayed: the grant it creates (or
+	// created) must not survive.
+	Revoked bool
 }
 
 // AccessRecord is an access token (hash only).
@@ -35,6 +39,7 @@ type RefreshRecord struct {
 	Hash     string
 	FamilyID string
 	Used     bool
+	UsedAt   time.Time
 }
 
 // Family is one authorization grant: a chain of rotating refresh tokens and
@@ -49,6 +54,9 @@ type Family struct {
 	LastUsed     time.Time
 	LastIP       string
 }
+
+// ErrCodeRevoked means the authorization code was replayed.
+var ErrCodeRevoked = errors.New("oauth: authorization code revoked")
 
 // RotateResult is the outcome of RotateRefresh.
 type RotateResult int
@@ -70,13 +78,17 @@ type Store interface {
 	// TakeCode marks the code used and returns it. reused reports that it was
 	// already used before this call.
 	TakeCode(hash string) (rec CodeRecord, found, reused bool, err error)
-	// PutGrant stores a new family with its first refresh and access token.
-	PutGrant(Family, RefreshRecord, AccessRecord) error
+	// PutGrant atomically stores a new family with its first refresh and
+	// access token, unless the code it came from was replayed meanwhile, in
+	// which case it stores nothing and returns ErrCodeRevoked.
+	PutGrant(codeHash string, f Family, r RefreshRecord, a AccessRecord) error
 	GetRefresh(hash string) (RefreshRecord, bool, error)
 	// RotateRefresh atomically consumes oldHash, stores next and acc, and
-	// updates the family's last-used time and IP. On reuse it deletes the
+	// updates the family's last-used time and IP. A token rotated out less
+	// than grace ago is accepted again (a retry or duplicate request gets a
+	// further successor); any later presentation is reuse, which deletes the
 	// family and all its tokens.
-	RotateRefresh(oldHash string, next RefreshRecord, acc AccessRecord, now time.Time, ip string) (RotateResult, error)
+	RotateRefresh(oldHash string, next RefreshRecord, acc AccessRecord, now time.Time, ip string, grace time.Duration) (RotateResult, error)
 	GetAccess(hash string) (AccessRecord, bool, error)
 	ListFamilies() ([]Family, error)
 	// RevokeFamily deletes the family and every token in it.
@@ -119,13 +131,20 @@ func (m *MemStore) TakeCode(hash string) (CodeRecord, bool, bool, error) {
 	}
 	reused := c.Used
 	c.Used = true
+	if reused {
+		c.Revoked = true
+		m.revokeLocked(c.FamilyID)
+	}
 	m.codes[hash] = c
 	return c, true, reused, nil
 }
 
-func (m *MemStore) PutGrant(f Family, r RefreshRecord, a AccessRecord) error {
+func (m *MemStore) PutGrant(codeHash string, f Family, r RefreshRecord, a AccessRecord) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if c, ok := m.codes[codeHash]; ok && c.Revoked {
+		return ErrCodeRevoked
+	}
 	m.families[f.ID] = f
 	m.refresh[r.Hash] = r
 	m.access[a.Hash] = a
@@ -155,14 +174,14 @@ func (m *MemStore) revokeLocked(id string) bool {
 	return ok
 }
 
-func (m *MemStore) RotateRefresh(oldHash string, next RefreshRecord, acc AccessRecord, now time.Time, ip string) (RotateResult, error) {
+func (m *MemStore) RotateRefresh(oldHash string, next RefreshRecord, acc AccessRecord, now time.Time, ip string, grace time.Duration) (RotateResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	old, ok := m.refresh[oldHash]
 	if !ok {
 		return RotateUnknown, nil
 	}
-	if old.Used {
+	if old.Used && now.Sub(old.UsedAt) > grace {
 		m.revokeLocked(old.FamilyID)
 		return RotateReuse, nil
 	}
@@ -170,8 +189,10 @@ func (m *MemStore) RotateRefresh(oldHash string, next RefreshRecord, acc AccessR
 	if !ok {
 		return RotateUnknown, nil
 	}
-	old.Used = true
-	m.refresh[oldHash] = old
+	if !old.Used {
+		old.Used, old.UsedAt = true, now
+		m.refresh[oldHash] = old
+	}
 	m.refresh[next.Hash] = next
 	m.access[acc.Hash] = acc
 	f.LastUsed, f.LastIP = now, ip
