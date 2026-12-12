@@ -62,6 +62,11 @@ The container is both the MCP resource server and its own minimal authorization 
 2. The owner signs in with a passkey (§3.5).
 3. A consent page shows the client's **origin host** (not its self-asserted name) and the scopes.
 4. The authorization code is single-use, expires after 60 s, and is bound to the client, redirect, PKCE challenge and resource.
+5. Implementation notes (issue #5 part 1, `internal/oauth`):
+   - Scopes are `truenas:read` (the default when `scope` is absent) and `offline_access`. A refresh token is issued on every code exchange, whether or not `offline_access` was requested.
+   - Validation order: a bad `client_id`, CIMD document or `redirect_uri` is shown to the owner and never redirected. Other errors (PKCE, `resource`, scope) redirect with `error`, `state` and `iss` (RFC 9207). `code_challenge_method` must be exactly `S256`. Repeated parameters are refused.
+   - Owner login is an `OwnerAuthenticator` seam (begin, finish at `POST /login/finish`, signed-in check). The consent form posts to `/consent` with a CSRF token tied to the owner session and re-validates every parameter.
+   - Replaying an authorization code revokes the grant it created.
 
 ### 3.4 Tokens
 - **Opaque random tokens** (256-bit), stored only as SHA-256 hashes. `/token` accepts form-encoded requests only.
@@ -71,6 +76,7 @@ The container is both the MCP resource server and its own minimal authorization 
   - **There is no absolute lifetime cap (D11).** A family stays alive while it is used.
   - **Reuse detection:** presenting a rotated-out refresh token revokes the whole family.
   - An invalid refresh returns `invalid_grant`.
+  - Revoking a family deletes it and all its access and refresh tokens. `/revoke` given either token type revokes the whole family (the token itself is the authority for a public client) and answers 200 for unknown tokens.
 - **Revocation (D12):**
   - `/sessions`, passkey-protected, lists active families (client origin, created, last used, last source IP) with **Revoke** and **Revoke all**.
   - `truenas-remote-mcp revoke --all` is the backup, run as `docker exec` on the NAS.
