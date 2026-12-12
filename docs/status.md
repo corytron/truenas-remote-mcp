@@ -2,7 +2,7 @@
 
 _Last updated 2026-12-12._
 
-**Stage:** design contract drafted ([design.md](design.md)), awaiting owner approval in #1. No code yet. Nothing deployed.
+**Stage:** design contract approved 2026-12-12 ([design.md](design.md)). Building starts with #3. Nothing deployed.
 
 ## Done before the repository existed
 - Research: [research/2026-12-12-api-auth-edge.md](research/2026-12-12-api-auth-edge.md), with key facts confirmed read-only on a live TrueNAS 25.10.8.

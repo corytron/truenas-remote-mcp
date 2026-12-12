@@ -1,6 +1,6 @@
 # Design contract: truenas-remote-mcp
 
-Status: **draft contract, awaiting owner approval** (issue #1). This is the text every change builds against. A change that departs from it updates this file in the same PR. Current decisions only: history lives in issues and `docs/archive/`.
+Status: **approved by the owner on 2026-12-12** (issue #1). This is the text every change builds against. A change that departs from it updates this file in the same PR. Current decisions only: history lives in issues and `docs/archive/`.
 
 Placeholders (the repository is public): public hostname `mcp.example.net`, zone `example.net`, NAS `192.0.2.8`, VPS public address `198.51.100.10`, VPS tunnel address `192.0.2.1`. Real values never appear in tracked files (§9.4).
 
