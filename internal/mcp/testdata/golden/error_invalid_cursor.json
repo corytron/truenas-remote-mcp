@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "invalid_cursor",
+    "message": "the cursor is not valid; call get_changes without a cursor to get a fresh baseline"
+  }
+}

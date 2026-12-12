@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "nas_error",
+    "message": "TrueNAS did not answer the app query; try again later"
+  }
+}

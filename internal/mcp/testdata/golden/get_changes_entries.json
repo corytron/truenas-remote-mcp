@@ -1,0 +1,54 @@
+{
+  "changes": [
+    {
+      "alert_id": "a1",
+      "at": "2026-12-01T10:01:00Z",
+      "kind": "alert_level_changed",
+      "klass": "Pool",
+      "level": "CRITICAL",
+      "level_meaning": "A failure in progress that needs prompt attention (e.g. a degraded pool)",
+      "level_rank": 5,
+      "prev_level": "WARNING",
+      "seq": 2,
+      "text": "pool degraded"
+    },
+    {
+      "app_name": "app1",
+      "at": "2026-12-01T10:01:00Z",
+      "kind": "update_new",
+      "latest_version": "2.0",
+      "seq": 3,
+      "update_kind": "version"
+    },
+    {
+      "app_name": "app2",
+      "at": "2026-12-01T10:01:00Z",
+      "kind": "update_new",
+      "seq": 4,
+      "update_kind": "image"
+    },
+    {
+      "alert_id": "a1",
+      "at": "2026-12-01T10:02:00Z",
+      "kind": "alert_cleared",
+      "level": "CRITICAL",
+      "level_meaning": "A failure in progress that needs prompt attention (e.g. a degraded pool)",
+      "level_rank": 5,
+      "reason": "resolved",
+      "seq": 5
+    },
+    {
+      "app_name": "app1",
+      "at": "2026-12-01T10:02:00Z",
+      "kind": "update_resolved",
+      "latest_version": "2.0",
+      "seq": 6,
+      "update_kind": "version"
+    }
+  ],
+  "cursor": "<cursor>",
+  "has_more": false,
+  "last_sync": "2026-12-01T11:00:00Z",
+  "reachable": true,
+  "reset": false
+}

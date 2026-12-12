@@ -1,0 +1,20 @@
+{
+  "baseline": {
+    "alerts": [
+      {
+        "id": "a",
+        "level": "ERROR",
+        "level_meaning": "Something failed; action needed",
+        "level_rank": 4
+      }
+    ],
+    "nas_reachable": false,
+    "updates": []
+  },
+  "changes": [],
+  "cursor": "<cursor>",
+  "has_more": false,
+  "last_sync": "2026-12-01T10:00:00Z",
+  "reachable": false,
+  "reset": false
+}

@@ -1,0 +1,211 @@
+// Package config reads the server's settings from environment variables and
+// flags (design §7). Secrets come from files, never from the environment or
+// flags. There are no defaults that name a real host, address or credential.
+package config
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"net/netip"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+)
+
+// Environment variable names.
+const (
+	EnvListen         = "TRUENAS_MCP_LISTEN"               // default :8080
+	EnvPublicURL      = "TRUENAS_MCP_PUBLIC_URL"           // required: https origin, e.g. https://mcp.example.net
+	EnvNASURL         = "TRUENAS_MCP_NAS_URL"              // required: wss://<nas>/api/current
+	EnvNASUser        = "TRUENAS_MCP_NAS_USER"             // default mcp-reader (design §4)
+	EnvNASKeyFile     = "TRUENAS_MCP_NAS_API_KEY_FILE"     // required: file holding the API key
+	EnvNASFingerprint = "TRUENAS_MCP_NAS_FINGERPRINT"      // required: SHA-256 of the NAS certificate
+	EnvDataDir        = "TRUENAS_MCP_DATA_DIR"             // default /data
+	EnvCursorKeyFile  = "TRUENAS_MCP_CURSOR_KEY_FILE"      // required: file, >= 16 bytes
+	EnvSessionKeyFile = "TRUENAS_MCP_SESSION_KEY_FILE"     // required: file, >= 32 bytes
+	EnvClients        = "TRUENAS_MCP_CLIENT_IDS"           // optional: extra CIMD client_id URLs, comma separated
+	EnvProxyHeader    = "TRUENAS_MCP_TRUSTED_PROXY_HEADER" // optional, e.g. X-Forwarded-For
+	EnvProxyCIDRs     = "TRUENAS_MCP_TRUSTED_PROXY_CIDRS"  // required with the header, comma separated
+	EnvPollInterval   = "TRUENAS_MCP_POLL_INTERVAL"        // default 1m
+	EnvLogLevel       = "TRUENAS_MCP_LOG_LEVEL"            // debug|info|warn|error, default info
+)
+
+// Config is the validated configuration.
+type Config struct {
+	Listen         string
+	PublicURL      string // https origin, no path: the OAuth issuer
+	NASURL         string
+	NASUser        string
+	NASAPIKey      string
+	NASFingerprint string
+	DataDir        string
+	CursorKey      []byte
+	SessionKey     []byte
+	ExtraClients   []string
+	ProxyHeader    string
+	ProxyCIDRs     []netip.Prefix
+	PollInterval   time.Duration
+	LogLevel       string
+
+	// DevInsecureOwner allows starting without the passkey authenticator
+	// (#5). It only works when Listen is a loopback address.
+	DevInsecureOwner bool
+	// Healthcheck is set by the "healthcheck" subcommand.
+	Healthcheck bool
+	// Warnings are non-fatal findings for the caller to log.
+	Warnings []string
+}
+
+// Issuer is the OAuth issuer (the public origin).
+func (c Config) Issuer() string { return c.PublicURL }
+
+// Resource is the exact MCP URL (design §3.1).
+func (c Config) Resource() string { return c.PublicURL + "/mcp" }
+
+// Load parses args (without the program name) and getenv. readFile reads
+// secret files and stat checks their mode; nil means os.ReadFile and os.Stat.
+func Load(args []string, getenv func(string) string, readFile func(string) ([]byte, error), stat func(string) (fs.FileInfo, error)) (Config, error) {
+	if readFile == nil {
+		readFile = os.ReadFile
+	}
+	if stat == nil {
+		stat = os.Stat
+	}
+	var c Config
+	if len(args) > 0 && args[0] == "healthcheck" {
+		c.Healthcheck = true
+		c.Listen = orDefault(getenv(EnvListen), ":8080")
+		return c, nil
+	}
+	fs := flag.NewFlagSet("truenas-remote-mcp", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	listen := fs.String("listen", "", "listen address (overrides "+EnvListen+")")
+	dev := fs.Bool("dev-insecure-owner", false, "development only: run without the passkey authenticator; loopback only; no DNS-rebinding Host check on the OAuth routes")
+	if err := fs.Parse(args); err != nil {
+		return c, fmt.Errorf("config: %w", err)
+	}
+	c.Listen = orDefault(*listen, orDefault(getenv(EnvListen), ":8080"))
+	c.DevInsecureOwner = *dev
+	c.NASUser = orDefault(getenv(EnvNASUser), "mcp-reader")
+	c.DataDir = orDefault(getenv(EnvDataDir), "/data")
+	c.NASURL = getenv(EnvNASURL)
+	c.NASFingerprint = getenv(EnvNASFingerprint)
+	c.ProxyHeader = getenv(EnvProxyHeader)
+	c.LogLevel = strings.ToLower(orDefault(getenv(EnvLogLevel), "info"))
+
+	var errs []error
+	req := func(name, v string) {
+		if v == "" {
+			errs = append(errs, fmt.Errorf("%s is required", name))
+		}
+	}
+	pub := strings.TrimRight(getenv(EnvPublicURL), "/")
+	req(EnvPublicURL, pub)
+	if pub != "" {
+		u, err := url.Parse(pub)
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+			errs = append(errs, fmt.Errorf("%s must be an https origin without a path", EnvPublicURL))
+		}
+		c.PublicURL = pub
+	}
+	req(EnvNASURL, c.NASURL)
+	if c.NASURL != "" && !strings.HasPrefix(c.NASURL, "wss://") {
+		errs = append(errs, fmt.Errorf("%s must start with wss://", EnvNASURL))
+	}
+	req(EnvNASFingerprint, c.NASFingerprint)
+	secret := func(env string, min int) []byte {
+		p := getenv(env)
+		if p == "" {
+			errs = append(errs, fmt.Errorf("%s is required", env))
+			return nil
+		}
+		fi, err := stat(p)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", env, err))
+			return nil
+		}
+		if !fi.Mode().IsRegular() || fi.Mode().Perm()&0o022 != 0 {
+			errs = append(errs, fmt.Errorf("%s: %s must be a regular file that is not group- or world-writable", env, p))
+			return nil
+		}
+		if fi.Mode().Perm()&0o004 != 0 {
+			c.Warnings = append(c.Warnings, fmt.Sprintf("secret file %s is world-readable", p))
+		}
+		b, err := readFile(p)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", env, err))
+			return nil
+		}
+		b = []byte(strings.TrimSuffix(strings.TrimSuffix(string(b), "\n"), "\r"))
+		if len(b) < min {
+			errs = append(errs, fmt.Errorf("%s: secret must be at least %d bytes", env, min))
+			return nil
+		}
+		return b
+	}
+	c.NASAPIKey = string(secret(EnvNASKeyFile, 1))
+	c.CursorKey = secret(EnvCursorKeyFile, 16)
+	c.SessionKey = secret(EnvSessionKeyFile, 32)
+	for _, s := range strings.Split(getenv(EnvClients), ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			c.ExtraClients = append(c.ExtraClients, s)
+		}
+	}
+	for _, s := range strings.Split(getenv(EnvProxyCIDRs), ",") {
+		if s = strings.TrimSpace(s); s == "" {
+			continue
+		}
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", EnvProxyCIDRs, err))
+			continue
+		}
+		c.ProxyCIDRs = append(c.ProxyCIDRs, p)
+	}
+	if c.ProxyHeader != "" && len(c.ProxyCIDRs) == 0 {
+		errs = append(errs, fmt.Errorf("%s requires %s", EnvProxyHeader, EnvProxyCIDRs))
+	}
+	c.PollInterval = time.Minute
+	if v := getenv(EnvPollInterval); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d < time.Second {
+			errs = append(errs, fmt.Errorf("%s must be a duration of at least 1s", EnvPollInterval))
+		} else {
+			c.PollInterval = d
+		}
+	}
+	switch c.LogLevel {
+	case "debug", "info", "warn", "error":
+	default:
+		errs = append(errs, fmt.Errorf("%s must be debug, info, warn or error", EnvLogLevel))
+	}
+	if c.DevInsecureOwner && !IsLoopbackAddr(c.Listen) {
+		errs = append(errs, errors.New("--dev-insecure-owner only works with a loopback listen address (127.0.0.1 or [::1] with an explicit host)"))
+	}
+	return c, errors.Join(errs...)
+}
+
+func orDefault(v, d string) string {
+	if v == "" {
+		return d
+	}
+	return v
+}
+
+// IsLoopbackAddr reports whether a listen address names a loopback IP
+// explicitly. ":8080" and "0.0.0.0:8080" are not loopback.
+func IsLoopbackAddr(addr string) bool {
+	h, _, err := splitHostPort(addr)
+	if err != nil || h == "" {
+		return false
+	}
+	ip, err := netip.ParseAddr(h)
+	return err == nil && ip.IsLoopback()
+}
+
+func splitHostPort(addr string) (string, string, error) { return net.SplitHostPort(addr) }
