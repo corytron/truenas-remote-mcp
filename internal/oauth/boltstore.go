@@ -38,6 +38,10 @@ func OpenBoltStore(path string) (*BoltStore, error) {
 	return &BoltStore{db: db}, nil
 }
 
+// DB returns the underlying bbolt handle so that sibling packages (passkey
+// credentials, owner sessions) share the one file. Callers must not close it.
+func (s *BoltStore) DB() *bolt.DB { return s.db }
+
 func put(tx *bolt.Tx, bucket []byte, key string, v any) error {
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -231,6 +235,16 @@ func (s *BoltStore) Purge(now time.Time) error {
 			}
 		}
 		return nil
+	})
+}
+
+func (s *BoltStore) DeleteCodes() error {
+	return s.db.Update(func(tx *bolt.Tx) error {
+		if err := tx.DeleteBucket(bCodes); err != nil {
+			return err
+		}
+		_, err := tx.CreateBucket(bCodes)
+		return err
 	})
 }
 

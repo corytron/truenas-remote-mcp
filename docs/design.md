@@ -82,17 +82,21 @@ The container is both the MCP resource server and its own minimal authorization 
   - Revoking a family deletes it and all its access and refresh tokens. `/revoke` given either token type revokes the whole family (the token itself is the authority for a public client) and answers 200 for unknown tokens.
 - **Revocation (D12):**
   - `/sessions`, passkey-protected, lists active families (client origin, created, last used, last source IP) with **Revoke** and **Revoke all**.
-  - `truenas-remote-mcp revoke --all` is the backup, run as `docker exec` on the NAS.
+  - `truenas-remote-mcp revoke --all` is the backup. It revokes every family and signs out every owner session. It opens the database file directly, which the running server holds locked, so stop the container first and run it against the same volume (a `docker run --rm` of the image). It also drops pending authorization codes.
+  - `/sessions` also has **Sign out** and **Sign out everywhere** for owner sessions, and a link to add a passkey.
   - RFC 7009 `/revoke` for clients.
 
 ### 3.5 Passkey (WebAuthn)
 - `go-webauthn/webauthn`, pinned to an exact version (pre-1.0).
 - RP ID = the public hostname, origin `https://mcp.example.net`. User verification is required. Credentials are discoverable.
-- **Enrollment:**
-  - It is open only while no credential exists, and only with a one-time bootstrap code (from the app's secret config, valid 10 min, single use).
-  - After the first passkey, enrollment closes.
-  - Adding a second passkey requires a signed-in passkey session.
-- **Stored per credential:** ID, public key, sign count, backup flags. A sign-count regression is logged and refused.
+- **Enrollment (D23):**
+  - It is open only while no credential exists, and only with a one-time setup code. The app generates the code at startup when no credential exists and writes it once, as plain text, to stderr (`docker logs`); it is never a structured log field. It is valid 15 min, single use, stored only as a SHA-256 hash and compared in constant time. It stays valid until it expires or is used: guessing is limited by the per-IP rate limiter on `/login/*` (80-bit code), with a high global backstop that burns it. A restart issues a new one.
+  - The first passkey is registered on the sign-in page (shown instead of the login button while no credential exists). The code is consumed, enrolment closes and the owner is signed in, in one database transaction.
+  - After the first passkey, enrollment closes. Adding a further passkey requires a signed-in session **and a fresh passkey assertion (user verified) made within the last 2 min** (`/login/add` asks for it first), plus a CSRF token. Registering an already-known credential ID is refused. Additions and removals are logged at WARN.
+  - `/sessions` lists passkeys (short ID, created, last used) and removes them (CSRF-protected POST). Removing the last one is refused. `truenas-remote-mcp passkey reset` (server stopped) wipes all passkeys and owner sessions; the next start prints a new setup code.
+- **Login CSRF:** every ceremony (login, reauth, enrolment) is bound to a 2-min `__Host-` pre-auth cookie (HttpOnly, Secure, SameSite=Strict), one cookie per ceremony so several tabs work; the ceremony id is returned in the `X-Ceremony` header and sent back on finish. The challenge is kept server-side under the hash of the cookie, so an assertion for another browser's challenge is refused; each challenge is single-use and is consumed even when the assertion fails. Pending ceremonies are capped per client IP (a client can only displace its own oldest) and overall (new ones are refused when full, never evicting others). The authenticator timeout equals the 2 min. Ceremony POSTs must be `application/json`.
+- **Owner sessions:** the session cookie's ID must also be in a server-side set (bbolt), so Sign out and Sign out everywhere (on `/sessions`) really end sessions. `passkey.New` and `oauth.New` refuse a session manager without that store, and revoking without one is an error, never a silent success. Signing in ends the browser's previous session. The cookie lifetime is short and set by the app.
+- **Stored per credential:** ID, public key, sign count, backup flags. A sign-count regression (including an equal count, once counters are in use) is logged and refused.
 
 ## 4. TrueNAS client
 
@@ -263,6 +267,7 @@ Any change on the NAS, the VPS or Cloudflare is proposed with its exact commands
 | D20 | Spec-driven: this contract and issues are the project's memory; chat decisions land here in the same session | 2026-12-12 |
 | D21 | Consent-phishing risk via the shared claude.ai client_id accepted by the owner (warning only, no pairing window); mitigated by the consent notice, the `/sessions` list and Revoke (§3.3) | 2026-12-12 |
 | D22 | MCP tool output shapes, error codes, link-down behaviour and the env/flag names are fixed in §5 and §7 (#6) | 2026-12-12 |
+| D23 | First passkey enrolled with a one-time setup code written once to stderr (15 min, hashed, per-IP rate-limited); further passkeys need a signed-in session plus a fresh assertion; passkeys listed, removable, resettable by CLI; owner sessions are a server-side set; login CSRF closed by a pre-auth cookie bound to the challenge | 2026-12-12 |
 
 ## 11. Open items
 - **O1:** the exact `client_id` URL claude.ai sends for custom connectors, and whether it sends RFC 8707 `resource`. Capture on first connect, then pin.

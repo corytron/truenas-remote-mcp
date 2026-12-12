@@ -12,16 +12,21 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"syscall"
 	"time"
 
+	bolt "go.etcd.io/bbolt"
+
 	"github.com/corytron/truenas-remote-mcp/internal/changes"
+	"github.com/corytron/truenas-remote-mcp/internal/cli"
 	"github.com/corytron/truenas-remote-mcp/internal/config"
 	"github.com/corytron/truenas-remote-mcp/internal/mcp"
 	"github.com/corytron/truenas-remote-mcp/internal/oauth"
+	"github.com/corytron/truenas-remote-mcp/internal/passkey"
 	"github.com/corytron/truenas-remote-mcp/internal/session"
 	"github.com/corytron/truenas-remote-mcp/internal/truenas"
 )
@@ -30,6 +35,9 @@ import (
 var version = "dev"
 
 func main() {
+	if handled, code := adminCommand(os.Args[1:], os.Getenv, os.Stdout, os.Stderr); handled {
+		os.Exit(code)
+	}
 	cfg, err := config.Load(os.Args[1:], os.Getenv, nil, nil)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "configuration error:", err)
@@ -56,6 +64,27 @@ func newLogger(level string) *slog.Logger {
 	return slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: l}))
 }
 
+// adminCommand runs the offline operator commands `revoke --all` and
+// `passkey reset` against the oauth database. The server must be stopped (the
+// database file is locked while it runs). It reports whether args named one.
+func adminCommand(args []string, getenv func(string) string, out, errOut io.Writer) (handled bool, code int) {
+	db := filepath.Join(config.DataDirFrom(getenv), "oauth.db")
+	var err error
+	switch {
+	case len(args) == 2 && args[0] == "revoke" && args[1] == "--all":
+		err = cli.RevokeAll(db, out)
+	case len(args) == 2 && args[0] == "passkey" && args[1] == "reset":
+		err = cli.ResetPasskeys(db, out)
+	default:
+		return false, 0
+	}
+	if err != nil {
+		fmt.Fprintln(errOut, "error:", err)
+		return true, 1
+	}
+	return true, 0
+}
+
 // healthcheck is the container's HEALTHCHECK: GET /healthz on loopback.
 func healthcheck(listen string) int {
 	host, port, err := net.SplitHostPort(listen)
@@ -77,18 +106,20 @@ func healthcheck(listen string) int {
 	return 0
 }
 
-// ownerParts builds the owner authenticator and any extra routes it needs.
-//
-// TODO(#5): plug the real passkey OwnerAuthenticator here (internal/passkey),
-// plus its /login/* ceremony routes and /sessions as the returned handler.
-// Until then a production start is refused; --dev-insecure-owner (loopback
-// only, enforced by config.Load) uses a stand-in that signs the caller in.
-func ownerParts(cfg config.Config, sm *session.Manager, log *slog.Logger) (oauth.OwnerAuthenticator, http.Handler, error) {
-	if !cfg.DevInsecureOwner {
-		return nil, nil, errors.New("no owner authenticator is built in yet (passkey, #5): refusing to start; use --dev-insecure-owner on loopback for development")
+// ownerParts builds the owner authenticator: the passkey one (design 3.5),
+// or, with --dev-insecure-owner (loopback only, enforced by config.Load), a
+// stand-in that signs the caller in. sm must already have its server-side
+// store set. clientIP is the oauth rate limiter's client-IP rule (late bound).
+func ownerParts(cfg config.Config, sm *session.Manager, db *bolt.DB, clientIP func(*http.Request) string, log *slog.Logger) (oauth.OwnerAuthenticator, error) {
+	if cfg.DevInsecureOwner {
+		log.Warn("DEV INSECURE OWNER: anyone who reaches this listener is the owner; loopback only")
+		return devOwner{sm: sm}, nil
 	}
-	log.Warn("DEV INSECURE OWNER: anyone who reaches this listener is the owner; loopback only")
-	return devOwner{sm: sm}, nil, nil
+	u, err := url.Parse(cfg.PublicURL)
+	if err != nil || u.Hostname() == "" {
+		return nil, fmt.Errorf("public URL: %q", cfg.PublicURL)
+	}
+	return passkey.New(passkey.Config{RPID: u.Hostname(), Origin: cfg.PublicURL, Sessions: sm, Log: log, ClientIP: clientIP}, db)
 }
 
 // devOwner signs every caller in. It exists only behind --dev-insecure-owner.
@@ -111,11 +142,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	if err != nil {
 		return err
 	}
-	owner, ownerRoutes, err := ownerParts(cfg, sm, log)
-	if err != nil {
-		return err
-	}
-
 	tn, err := truenas.New(truenas.Config{URL: cfg.NASURL, Username: cfg.NASUser, APIKey: cfg.NASAPIKey,
 		Fingerprint: cfg.NASFingerprint, Logger: log})
 	if err != nil {
@@ -131,12 +157,22 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		return fmt.Errorf("oauth store: %w", err)
 	}
 	defer ostore.Close()
+	ss, err := session.NewBoltStore(ostore.DB())
+	if err != nil {
+		return fmt.Errorf("session store: %w", err)
+	}
+	sm.SetStore(ss)
+	var as *oauth.Server
+	owner, err := ownerParts(cfg, sm, ostore.DB(), func(r *http.Request) string { return as.RateLimiter().ClientIP(r) }, log)
+	if err != nil {
+		return err
+	}
 
 	clients := oauth.DefaultClients()
 	for _, id := range cfg.ExtraClients {
 		clients = append(clients, oauth.AllowedClient{ID: id})
 	}
-	as, err := oauth.New(oauth.Config{
+	as, err = oauth.New(oauth.Config{
 		Issuer: cfg.Issuer(), Resource: cfg.Resource(), Store: ostore, Owner: owner, Sessions: sm,
 		CIMD: oauth.CIMDConfig{Clients: clients}, TrustedProxyHeader: cfg.ProxyHeader, TrustedProxyCIDRs: cfg.ProxyCIDRs, Log: log,
 	})
@@ -157,11 +193,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"status":"ok"}`)
 	})
-	if ownerRoutes != nil {
-		mux.Handle("/", ownerRoutes) // TODO(#5): /login/*, /sessions
-	}
 	ah := as.Handler()
-	for _, p := range []string{"/.well-known/", "/authorize", "/consent", "/login/finish", "/token", "/revoke"} {
+	for _, p := range []string{"/.well-known/", "/authorize", "/consent", "/login/", "/sessions", "/sessions/", "/token", "/revoke"} {
 		mux.Handle(p, ah)
 	}
 

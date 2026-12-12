@@ -89,6 +89,7 @@ func newAuth(t *testing.T) authEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
+	sm.SetStore(session.NewMemStore())
 	ms := oauth.NewMemStore()
 	as, err := oauth.New(oauth.Config{Issuer: issuer, Resource: resource, Store: ms, Owner: noOwner{}, Sessions: sm,
 		CIMD: oauth.CIMDConfig{Clients: oauth.DefaultClients()}})

@@ -61,6 +61,12 @@ type Config struct {
 	Warnings []string
 }
 
+// DataDirFrom returns the data directory per the environment (offline
+// admin commands use it without loading the full configuration).
+func DataDirFrom(getenv func(string) string) string {
+	return orDefault(getenv(EnvDataDir), "/data")
+}
+
 // Issuer is the OAuth issuer (the public origin).
 func (c Config) Issuer() string { return c.PublicURL }
 

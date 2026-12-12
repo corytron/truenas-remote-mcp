@@ -24,12 +24,38 @@ func testConfig(t *testing.T, s *fake.Server) config.Config {
 	}
 }
 
-func TestRefusesWithoutOwnerAuthenticator(t *testing.T) {
+func TestProductionOwnerIsPasskey(t *testing.T) {
 	s := fake.New(fake.Options{})
 	defer s.Close()
-	err := run(context.Background(), testConfig(t, s), slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
-	if err == nil || !strings.Contains(err.Error(), "refusing to start") {
-		t.Fatalf("err = %v", err)
+	cfg := testConfig(t, s)
+	ctx, cancel := context.WithCancel(context.Background())
+	ready, done := make(chan string, 1), make(chan error, 1)
+	go func() { done <- run(ctx, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), ready) }()
+	base := "http://" + <-ready
+	resp, err := http.Get(base + "/sessions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized || !strings.Contains(string(body), "Set up your passkey") {
+		t.Fatalf("/sessions = %d %q", resp.StatusCode, body)
+	}
+	cancel()
+	<-done
+}
+
+func TestAdminCommands(t *testing.T) {
+	dir := t.TempDir()
+	getenv := func(string) string { return dir }
+	var out, errOut strings.Builder
+	for _, args := range [][]string{{"revoke", "--all"}, {"passkey", "reset"}} {
+		if handled, code := adminCommand(args, getenv, &out, &errOut); !handled || code != 0 {
+			t.Fatalf("%v: handled=%v code=%d %s", args, handled, code, errOut.String())
+		}
+	}
+	if handled, _ := adminCommand([]string{"healthcheck"}, getenv, &out, &errOut); handled {
+		t.Fatal("healthcheck must not be an admin command")
 	}
 }
 
