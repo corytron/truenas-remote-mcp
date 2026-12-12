@@ -192,6 +192,9 @@ type Result struct {
 	Baseline *Baseline `json:"baseline,omitempty"`
 	Entries  []Entry   `json:"entries"`
 	Cursor   string    `json:"cursor"`
+	// HasMore: ChangesPage stopped at its limit; Cursor sits at the last
+	// entry returned.
+	HasMore bool `json:"has_more,omitempty"`
 }
 
 func baselineOf(st State) *Baseline {
@@ -211,7 +214,12 @@ func baselineOf(st State) *Baseline {
 // out of range (older than retention, newer than the head, or from another
 // epoch) yields the baseline with Reset. A cursor that fails verification is
 // ErrBadCursor.
-func (s *Store) Changes(cursor string) (Result, error) {
+func (s *Store) Changes(cursor string) (Result, error) { return s.ChangesPage(cursor, 0) }
+
+// ChangesPage is Changes capped at limit entries (0 = no cap). When more are
+// waiting, HasMore is set and Cursor is minted, in the same transaction, at
+// the last entry returned, so epoch and sequence always belong together.
+func (s *Store) ChangesPage(cursor string, limit int) (Result, error) {
 	var res Result
 	err := s.db.View(func(tx *bolt.Tx) error {
 		m, j := tx.Bucket(bMeta), tx.Bucket(bJournal)
@@ -236,6 +244,11 @@ func (s *Store) Changes(cursor string) (Result, error) {
 		}
 		c := j.Cursor()
 		for k, v := c.Seek(putU64(cs + 1)); k != nil; k, v = c.Next() {
+			if limit > 0 && len(res.Entries) == limit {
+				res.HasMore = true
+				res.Cursor = encodeCursor(s.key, epoch, res.Entries[len(res.Entries)-1].Seq)
+				break
+			}
 			var e Entry
 			if err := json.Unmarshal(v, &e); err != nil {
 				return fmt.Errorf("changes: corrupt journal entry: %w", err)
@@ -278,10 +291,6 @@ func Reconstruct(b Baseline, entries []Entry) Baseline {
 	}
 	return *baselineOf(State{Unreachable: !reach, Alerts: alerts, Updates: ups})
 }
-
-// CursorAt mints a cursor at seq for this store. The MCP layer uses it to
-// page a long journal: the cursor of a page ends at its last entry.
-func (s *Store) CursorAt(seq uint64) string { return s.cursorAt(seq) }
 
 // cursorAt mints a cursor at seq for this store.
 func (s *Store) cursorAt(seq uint64) string {

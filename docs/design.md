@@ -40,7 +40,7 @@ Scaling: each further MCP service gets its own subdomain, Caddy site block, NAS 
 The container is both the MCP resource server and its own minimal authorization server (AS). Single owner. No external identity provider. Written for this project (D9) on the Go standard library's crypto.
 
 ### 3.1 Discovery
-- An unauthenticated `/mcp` request gets `401` with `WWW-Authenticate: Bearer resource_metadata="https://mcp.example.net/.well-known/oauth-protected-resource/mcp"`.
+- An unauthenticated `/mcp` request gets `401` with `WWW-Authenticate: Bearer resource_metadata="https://mcp.example.net/.well-known/oauth-protected-resource/mcp", scope="truenas:read"` (the scope `/mcp` requires; a token without it gets `403 insufficient_scope`, e.g. one granted only `offline_access`).
 - The RFC 9728 document's `resource` equals the exact MCP URL (`https://mcp.example.net/mcp`). `authorization_servers[0]` is the issuer `https://mcp.example.net`.
 - RFC 8414 metadata includes:
   - `authorization_endpoint`, `token_endpoint`, `revocation_endpoint`
@@ -150,9 +150,9 @@ Official MCP Go SDK (`modelcontextprotocol/go-sdk`, pinned v1.9.x), streamable H
   - Paging: at most 200 entries per call. With `has_more: true` the returned cursor sits at the last entry returned; call again with it. Without it the cursor is the journal head.
 - **Link down.** `reachable` and `last_sync` come from the TrueNAS client state. While it is not live (never synced, or disconnected), `list_alerts` and `list_app_updates` return empty lists with `reachable: false`, never the last known data: stale must not read as live. `get_changes` keeps working from the journal (it holds `nas_unreachable`).
 - **Errors** are tool errors (`isError: true`), with the text `{"error":{"code","message"}}`. Codes: `invalid_cursor` (bad signature or malformed: call without a cursor), `nas_error` (the TrueNAS app query failed; no detail is passed on), `internal`. Input that fails the schema is rejected by the SDK as a protocol error. A cursor that is validly signed but old, ahead or foreign is not an error: it yields `reset: true` (§6).
-- **Transport.** Stateless streamable HTTP with JSON responses (no sessions, no standing SSE stream). The handler checks the token audience against the MCP URL itself, as well as `oauth.Server.Verify`.
+- **Transport.** Stateless streamable HTTP with JSON responses (no sessions, no standing SSE stream), request body capped at 64 KiB. `/mcp` requires the `truenas:read` scope. The handler checks the token audience against the MCP URL itself, as well as `oauth.Server.Verify`.
 
-**Untrusted text (D17).** Alert and app text comes from other software. HTML is stripped, control characters removed, each field capped (1 KiB), and the text returned only inside structured fields labelled as data, never as free-form instructions.
+**Untrusted text (D17).** Alert and app text comes from other software. HTML is stripped (one linear pass over at most the first 4 KiB of each field; only complete `<...>` tags, comments and script/style blocks go, so "x<y" survives), control characters removed, each field capped (1 KiB), and the text returned only inside structured fields labelled as data, never as free-form instructions.
 
 ## 6. Change tracking (server-side, D4)
 
@@ -192,7 +192,9 @@ Official MCP Go SDK (`modelcontextprotocol/go-sdk`, pinned v1.9.x), streamable H
 - **Config and secrets:** environment variables plus files mounted read-only (TrueNAS API key, bootstrap code, cursor HMAC key). Nothing is baked into the image.
   - Variables (`internal/config`; all `TRUENAS_MCP_`-prefixed): `PUBLIC_URL` (https origin, the issuer; the MCP URL is that plus `/mcp`), `NAS_URL` (`wss://…/api/current`), `NAS_FINGERPRINT`, `NAS_USER` (default `mcp-reader`), `NAS_API_KEY_FILE`, `CURSOR_KEY_FILE` (≥ 16 bytes), `SESSION_KEY_FILE` (≥ 32 bytes), `DATA_DIR` (default `/data`), `LISTEN` (default `:8080`), `CLIENT_IDS` (extra CIMD client_id URLs), `TRUSTED_PROXY_HEADER` + `TRUSTED_PROXY_CIDRS`, `POLL_INTERVAL` (tracker, default 1m), `LOG_LEVEL`. Secrets are only ever read from files. Nothing has a default that names a real host, address or credential; required ones fail the start.
   - Flags: `--listen`, `--dev-insecure-owner` (development: signs every caller in as the owner; accepted only when the listen address is an explicit loopback IP; without it the process refuses to start until the passkey authenticator, #5, is wired). Subcommand `healthcheck` GETs `/healthz` on loopback.
-  - One `http.Server` carries `/mcp`, the OAuth endpoints and `/healthz` (liveness only: a NAS outage never restarts the container). Logs are slog JSON on stderr; shutdown drains for 15 s.
+  - One `http.Server` carries `/mcp`, the OAuth endpoints and `/healthz` (liveness only, body `{"status":"ok"}` with no NAS state: a NAS outage never restarts the container). Logs are slog JSON on stderr.
+  - Shutdown has one ~10 s budget for draining requests and stopping background tasks; set `stop_grace_period: 15s` in the compose file so Docker's SIGKILL does not land first.
+  - Secret files must be regular files and not group- or world-writable (else the start fails); a world-readable one logs a warning with its path. Only one trailing newline is trimmed from a key file. The healthcheck dials the listen host when it is a loopback IP, else 127.0.0.1.
 - **Image source (D15):** TrueNAS pulls `ghcr.io/corytron/truenas-remote-mcp` pinned to version **and** digest. The cosign signature is verified before every upgrade. No local registry.
 - **Edge:**
   - Caddy site block: AOP client cert required, security headers, request body cap, `X-Forwarded-For` set only from the Cloudflare connecting IP.

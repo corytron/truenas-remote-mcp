@@ -23,8 +23,7 @@ type Source interface {
 
 // Journal is the change tracker's read side (satisfied by *changes.Store).
 type Journal interface {
-	Changes(cursor string) (changes.Result, error)
-	CursorAt(seq uint64) string
+	ChangesPage(cursor string, limit int) (changes.Result, error)
 }
 
 // DefaultPageSize is how many journal entries one get_changes call returns.
@@ -259,7 +258,7 @@ func (t *tools) listAppUpdates(ctx context.Context, _ *sdk.CallToolRequest, _ st
 }
 
 func (t *tools) getChanges(ctx context.Context, _ *sdk.CallToolRequest, in GetChangesIn) (*sdk.CallToolResult, GetChangesOut, error) {
-	res, err := t.j.Changes(in.Cursor)
+	res, err := t.j.ChangesPage(in.Cursor, t.pageSize)
 	if err != nil {
 		if errors.Is(err, changes.ErrBadCursor) {
 			return nil, GetChangesOut{}, &toolError{CodeInvalidCursor,
@@ -274,11 +273,7 @@ func (t *tools) getChanges(ctx context.Context, _ *sdk.CallToolRequest, in GetCh
 		out.Baseline = convBaseline(res.Baseline)
 	}
 	entries := res.Entries
-	if len(entries) > t.pageSize {
-		entries = entries[:t.pageSize]
-		out.HasMore = true
-		out.Cursor = t.j.CursorAt(entries[len(entries)-1].Seq)
-	}
+	out.HasMore = res.HasMore
 	live := map[string]truenas.Alert{}
 	if st.Live() {
 		for _, a := range alerts {

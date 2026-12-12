@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/netip"
 	"net/url"
@@ -56,6 +57,8 @@ type Config struct {
 	DevInsecureOwner bool
 	// Healthcheck is set by the "healthcheck" subcommand.
 	Healthcheck bool
+	// Warnings are non-fatal findings for the caller to log.
+	Warnings []string
 }
 
 // Issuer is the OAuth issuer (the public origin).
@@ -65,10 +68,13 @@ func (c Config) Issuer() string { return c.PublicURL }
 func (c Config) Resource() string { return c.PublicURL + "/mcp" }
 
 // Load parses args (without the program name) and getenv. readFile reads
-// secret files; nil means os.ReadFile.
-func Load(args []string, getenv func(string) string, readFile func(string) ([]byte, error)) (Config, error) {
+// secret files and stat checks their mode; nil means os.ReadFile and os.Stat.
+func Load(args []string, getenv func(string) string, readFile func(string) ([]byte, error), stat func(string) (fs.FileInfo, error)) (Config, error) {
 	if readFile == nil {
 		readFile = os.ReadFile
+	}
+	if stat == nil {
+		stat = os.Stat
 	}
 	var c Config
 	if len(args) > 0 && args[0] == "healthcheck" {
@@ -79,7 +85,7 @@ func Load(args []string, getenv func(string) string, readFile func(string) ([]by
 	fs := flag.NewFlagSet("truenas-remote-mcp", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	listen := fs.String("listen", "", "listen address (overrides "+EnvListen+")")
-	dev := fs.Bool("dev-insecure-owner", false, "development only: run without the passkey authenticator; loopback only")
+	dev := fs.Bool("dev-insecure-owner", false, "development only: run without the passkey authenticator; loopback only; no DNS-rebinding Host check on the OAuth routes")
 	if err := fs.Parse(args); err != nil {
 		return c, fmt.Errorf("config: %w", err)
 	}
@@ -118,12 +124,24 @@ func Load(args []string, getenv func(string) string, readFile func(string) ([]by
 			errs = append(errs, fmt.Errorf("%s is required", env))
 			return nil
 		}
+		fi, err := stat(p)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", env, err))
+			return nil
+		}
+		if !fi.Mode().IsRegular() || fi.Mode().Perm()&0o022 != 0 {
+			errs = append(errs, fmt.Errorf("%s: %s must be a regular file that is not group- or world-writable", env, p))
+			return nil
+		}
+		if fi.Mode().Perm()&0o004 != 0 {
+			c.Warnings = append(c.Warnings, fmt.Sprintf("secret file %s is world-readable", p))
+		}
 		b, err := readFile(p)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", env, err))
 			return nil
 		}
-		b = []byte(strings.TrimSpace(string(b)))
+		b = []byte(strings.TrimSuffix(strings.TrimSuffix(string(b), "\n"), "\r"))
 		if len(b) < min {
 			errs = append(errs, fmt.Errorf("%s: secret must be at least %d bytes", env, min))
 			return nil

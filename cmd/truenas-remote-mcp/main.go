@@ -7,8 +7,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -27,7 +30,7 @@ import (
 var version = "dev"
 
 func main() {
-	cfg, err := config.Load(os.Args[1:], os.Getenv, nil)
+	cfg, err := config.Load(os.Args[1:], os.Getenv, nil, nil)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "configuration error:", err)
 		os.Exit(2)
@@ -36,6 +39,9 @@ func main() {
 		os.Exit(healthcheck(cfg.Listen))
 	}
 	log := newLogger(cfg.LogLevel)
+	for _, w := range cfg.Warnings {
+		log.Warn(w)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, cfg, log, nil); err != nil {
@@ -52,12 +58,15 @@ func newLogger(level string) *slog.Logger {
 
 // healthcheck is the container's HEALTHCHECK: GET /healthz on loopback.
 func healthcheck(listen string) int {
-	_, port, found := lastColon(listen)
-	if !found {
-		port = "8080"
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		host, port = "", "8080"
+	}
+	if ip, err := netip.ParseAddr(host); err != nil || !ip.IsLoopback() {
+		host = "127.0.0.1"
 	}
 	c := http.Client{Timeout: 3 * time.Second}
-	resp, err := c.Get("http://127.0.0.1:" + port + "/healthz")
+	resp, err := c.Get("http://" + net.JoinHostPort(host, port) + "/healthz")
 	if err != nil {
 		return 1
 	}
@@ -66,15 +75,6 @@ func healthcheck(listen string) int {
 		return 1
 	}
 	return 0
-}
-
-func lastColon(s string) (host, port string, ok bool) {
-	for i := len(s) - 1; i >= 0; i-- {
-		if s[i] == ':' {
-			return s[:i], s[i+1:], true
-		}
-	}
-	return "", "", false
 }
 
 // ownerParts builds the owner authenticator and any extra routes it needs.
@@ -152,34 +152,47 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", mcpH)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		// Liveness only: a NAS outage must not restart the container.
+		// Liveness only: a NAS outage must not restart the container, and no
+		// state is shown on an unauthenticated route.
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"status":"ok","nas_connected":%t}`, tn.Status().Connected)
+		io.WriteString(w, `{"status":"ok"}`)
 	})
 	if ownerRoutes != nil {
 		mux.Handle("/", ownerRoutes) // TODO(#5): /login/*, /sessions
 	}
-	mux.Handle("/.well-known/", as.Handler())
-	mux.Handle("/authorize", as.Handler())
-	mux.Handle("/consent", as.Handler())
-	mux.Handle("/login/finish", as.Handler())
-	mux.Handle("/token", as.Handler())
-	mux.Handle("/revoke", as.Handler())
+	ah := as.Handler()
+	for _, p := range []string{"/.well-known/", "/authorize", "/consent", "/login/finish", "/token", "/revoke"} {
+		mux.Handle(p, ah)
+	}
 
 	srv := &http.Server{Addr: cfg.Listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 120 * time.Second}
-	ln, err := listen(cfg.Listen)
+	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		return err
+	}
+	// The guard in config.Load looks at the string; check what was bound.
+	if cfg.DevInsecureOwner && !config.IsLoopbackAddr(ln.Addr().String()) {
+		ln.Close()
+		return fmt.Errorf("--dev-insecure-owner: bound to %s, which is not loopback", ln.Addr())
 	}
 
 	bg, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan struct{}, 3)
-	go func() { _ = tn.Run(bg); done <- struct{}{} }()
-	go func() { as.Run(bg); done <- struct{}{} }()
+	task := func(name string, f func()) {
+		go func() {
+			f()
+			if bg.Err() == nil {
+				log.Error("background task exited early", "task", name)
+			}
+			done <- struct{}{}
+		}()
+	}
 	tracker := &changes.Tracker{Store: store, Source: tn, Log: log}
-	go func() { tracker.Run(bg, cfg.PollInterval); done <- struct{}{} }()
+	task("truenas client", func() { _ = tn.Run(bg) })
+	task("oauth purge", func() { as.Run(bg) })
+	task("change tracker", func() { tracker.Run(bg, cfg.PollInterval) })
 
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()
@@ -191,17 +204,21 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	select {
 	case err = <-errc:
 	case <-ctx.Done():
-		log.Info("shutting down")
-		sctx, c := context.WithTimeout(context.Background(), 15*time.Second)
-		err = srv.Shutdown(sctx)
-		c()
+		err = nil
+	}
+	// One budget for draining requests and stopping the background tasks.
+	log.Info("shutting down")
+	sctx, c := context.WithTimeout(context.Background(), shutdownBudget)
+	defer c()
+	if serr := srv.Shutdown(sctx); err == nil {
+		err = serr
 	}
 	cancel()
 	for i := 0; i < 3; i++ {
 		select {
 		case <-done:
-		case <-time.After(10 * time.Second):
-			log.Warn("background task did not stop in time")
+		case <-sctx.Done():
+			log.Warn("background tasks did not stop in time")
 			return err
 		}
 	}
@@ -210,3 +227,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	}
 	return err
 }
+
+// shutdownBudget covers draining and background tasks together; compose sets
+// stop_grace_period above it (design §7).
+const shutdownBudget = 10 * time.Second

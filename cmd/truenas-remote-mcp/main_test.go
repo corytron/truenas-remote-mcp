@@ -50,7 +50,7 @@ func TestServeAndShutdown(t *testing.T) {
 	var hz map[string]any
 	json.NewDecoder(resp.Body).Decode(&hz)
 	resp.Body.Close()
-	if resp.StatusCode != 200 || hz["status"] != "ok" {
+	if resp.StatusCode != 200 || hz["status"] != "ok" || len(hz) != 1 {
 		t.Fatalf("healthz: %d %v", resp.StatusCode, hz)
 	}
 	if healthcheck(strings.TrimPrefix(base, "http://")) != 0 {
@@ -62,7 +62,7 @@ func TestServeAndShutdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if want := `Bearer resource_metadata="https://mcp.example.net/.well-known/oauth-protected-resource/mcp"`; resp.StatusCode != 401 || resp.Header.Get("WWW-Authenticate") != want {
+	if want := `Bearer resource_metadata="https://mcp.example.net/.well-known/oauth-protected-resource/mcp", scope="truenas:read"`; resp.StatusCode != 401 || resp.Header.Get("WWW-Authenticate") != want {
 		t.Fatalf("/mcp: %d %q", resp.StatusCode, resp.Header.Get("WWW-Authenticate"))
 	}
 	for _, p := range []string{"/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server"} {

@@ -100,11 +100,15 @@ func newAuth(t *testing.T) authEnv {
 
 // token stores an access token with the given audience and lifetime.
 func (a authEnv) token(t *testing.T, name, aud string, ttl time.Duration) string {
+	return a.tokenScope(t, name, aud, ttl, "truenas:read offline_access")
+}
+
+func (a authEnv) tokenScope(t *testing.T, name, aud string, ttl time.Duration, scope string) string {
 	t.Helper()
 	tok := "tok-" + name
 	h := sha256.Sum256([]byte(tok))
 	rec := oauth.AccessRecord{Hash: hex.EncodeToString(h[:]), FamilyID: "fam", ClientID: "c", Audience: aud,
-		Scope: "truenas:read", Expires: time.Now().Add(ttl)}
+		Scope: scope, Expires: time.Now().Add(ttl)}
 	if err := a.store.PutGrant("code", oauth.Family{ID: "fam"}, oauth.RefreshRecord{Hash: "r" + name, FamilyID: "fam"}, rec); err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +230,7 @@ func TestDiscoveryFlow(t *testing.T) {
 	if resp.StatusCode != 401 {
 		t.Fatalf("status %d, want 401", resp.StatusCode)
 	}
-	if got, want := resp.Header.Get("WWW-Authenticate"), `Bearer resource_metadata="`+prmURL+`"`; got != want {
+	if got, want := resp.Header.Get("WWW-Authenticate"), `Bearer resource_metadata="`+prmURL+`", scope="truenas:read"`; got != want {
 		t.Fatalf("WWW-Authenticate = %q, want %q", got, want)
 	}
 	// Follow the challenge: the document's path on the test server.
@@ -267,6 +271,22 @@ func TestTokenRefusals(t *testing.T) {
 		if resp.StatusCode != 401 || !strings.Contains(wa, `error="invalid_token"`) || !strings.Contains(wa, `resource_metadata="`+prmURL+`"`) {
 			t.Errorf("%s: status %d, WWW-Authenticate %q", name, resp.StatusCode, wa)
 		}
+	}
+}
+
+func TestScopeRequired(t *testing.T) {
+	r := newRig(t, &stubSource{st: live()}, newStore(t), nil)
+	tok := r.auth.tokenScope(t, "offline", resource, time.Hour, "offline_access")
+	req, _ := http.NewRequest("POST", r.srv.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if wa := resp.Header.Get("WWW-Authenticate"); resp.StatusCode != 403 || !strings.Contains(wa, `error="insufficient_scope"`) {
+		t.Fatalf("status %d, WWW-Authenticate %q", resp.StatusCode, wa)
 	}
 }
 

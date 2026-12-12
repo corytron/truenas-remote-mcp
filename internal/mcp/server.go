@@ -14,6 +14,10 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// RequiredScope is the scope /mcp demands (a token with only offline_access
+// is refused with 403 insufficient_scope).
+const RequiredScope = "truenas:read"
+
 // Options configures Handler.
 type Options struct {
 	Source  Source
@@ -64,7 +68,9 @@ func Handler(o Options) (http.Handler, error) {
 	h := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return srv }, &sdk.StreamableHTTPOptions{
 		Stateless:    true,
 		JSONResponse: true,
-		Logger:       o.Log,
+		// The only input is a cursor.
+		MaxRequestBodyBytes: 64 << 10,
+		Logger:              o.Log,
 	})
 	verifier := func(_ context.Context, token string, _ *http.Request) (*auth.TokenInfo, error) {
 		ti, err := o.Verify(token)
@@ -76,7 +82,7 @@ func Handler(o Options) (http.Handler, error) {
 		}
 		return &auth.TokenInfo{Scopes: ti.Scopes, Expiration: ti.Expiration, UserID: ti.UserID}, nil
 	}
-	protected := auth.RequireBearerToken(verifier, &auth.RequireBearerTokenOptions{ResourceMetadataURL: o.MetadataURL})(h)
+	protected := auth.RequireBearerToken(verifier, &auth.RequireBearerTokenOptions{ResourceMetadataURL: o.MetadataURL, Scopes: []string{RequiredScope}})(h)
 	return http.NewCrossOriginProtection().Handler(protected), nil
 }
 
