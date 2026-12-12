@@ -1,0 +1,13 @@
+{"name":"basic_kinds","steps":[
+{"input":{"at":100,"live":true,"alerts":[{"id":"a1","level":"WARNING","klass":"X"}],"updates_ok":true,"updates":[{"name":"app1","update_kind":"upgrade","version":"1.0"}]},"entries":[
+{"seq":1,"at":100,"kind":"alert_new","id":"a1","level":"WARNING"},
+{"seq":2,"at":100,"kind":"update_new","name":"app1","update_kind":"upgrade","version":"1.0"}]},
+{"input":{"at":110,"live":true,"alerts":[{"id":"a1","level":"CRITICAL","klass":"X"},{"id":"a2","level":"INFO","klass":"Y"}],"updates_ok":true,"updates":[{"name":"app1","update_kind":"upgrade","version":"1.1"}]},"entries":[
+{"seq":3,"at":110,"kind":"alert_level_changed","id":"a1","level":"CRITICAL","prev_level":"WARNING"},
+{"seq":4,"at":110,"kind":"alert_new","id":"a2","level":"INFO"},
+{"seq":5,"at":110,"kind":"update_resolved","name":"app1","update_kind":"upgrade","version":"1.0"},
+{"seq":6,"at":110,"kind":"update_new","name":"app1","update_kind":"upgrade","version":"1.1"}]},
+{"input":{"at":120,"live":true,"alerts":[{"id":"a2","level":"INFO","klass":"Y"}],"updates_ok":true},"entries":[
+{"seq":7,"at":120,"kind":"alert_cleared","id":"a1","level":"CRITICAL","reason":"resolved"},
+{"seq":8,"at":120,"kind":"update_resolved","name":"app1","update_kind":"upgrade","version":"1.1"}]}
+]}

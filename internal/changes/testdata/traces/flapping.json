@@ -1,0 +1,8 @@
+{"name":"flapping","steps":[
+{"input":{"at":1,"live":true},"entries":[]},
+{"input":{"at":2,"live":true,"alerts":[{"id":"f","level":"WARNING","klass":"X"}]},"entries":[{"seq":1,"at":2,"kind":"alert_new","id":"f","level":"WARNING"}]},
+{"input":{"at":3,"live":true,"alerts":[{"id":"f","level":"WARNING","klass":"X"}]},"entries":[]},
+{"input":{"at":4,"live":true},"entries":[{"seq":2,"at":4,"kind":"alert_cleared","id":"f","level":"WARNING","reason":"resolved"}]},
+{"input":{"at":5,"live":true,"alerts":[{"id":"f","level":"WARNING","klass":"X"}]},"entries":[{"seq":3,"at":5,"kind":"alert_new","id":"f","level":"WARNING"}]},
+{"input":{"at":6,"live":true},"entries":[{"seq":4,"at":6,"kind":"alert_cleared","id":"f","level":"WARNING","reason":"resolved"}]}
+]}
