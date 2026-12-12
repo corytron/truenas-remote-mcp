@@ -38,6 +38,7 @@ if [ -f go.mod ]; then
   go test ./... || fail=1
   echo "== short fuzz"
   go test ./internal/truenas -run '^$' -fuzz '^FuzzDecodeFrame$' -fuzztime 5s || fail=1
+  go test ./internal/mcp -run '^$' -fuzz '^FuzzSanitize$' -fuzztime 5s || fail=1
   for f in FuzzParseAuthorize FuzzParseTokenForm; do
     go test ./internal/oauth -run '^$' -fuzz "^$f\$" -fuzztime 5s || fail=1
   done

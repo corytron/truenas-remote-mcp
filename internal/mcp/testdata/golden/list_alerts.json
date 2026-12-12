@@ -1,0 +1,97 @@
+{
+  "alerts": [
+    {
+      "first_seen": "2026-12-01T10:00:00Z",
+      "id": "a6",
+      "klass": "KlassEMERGENCY",
+      "last_occurrence": "2026-12-01T10:01:00Z",
+      "level": "EMERGENCY",
+      "level_meaning": "The system is unusable or data is at risk now",
+      "level_rank": 7,
+      "text": "text EMERGENCY"
+    },
+    {
+      "first_seen": "2026-12-01T10:00:00Z",
+      "id": "a5",
+      "klass": "KlassALERT",
+      "last_occurrence": "2026-12-01T10:01:00Z",
+      "level": "ALERT",
+      "level_meaning": "Serious; act immediately",
+      "level_rank": 6,
+      "text": "text ALERT"
+    },
+    {
+      "first_seen": "2026-12-01T10:00:00Z",
+      "id": "a4",
+      "klass": "KlassCRITICAL",
+      "last_occurrence": "2026-12-01T10:01:00Z",
+      "level": "CRITICAL",
+      "level_meaning": "A failure in progress that needs prompt attention (e.g. a degraded pool)",
+      "level_rank": 5,
+      "text": "text CRITICAL"
+    },
+    {
+      "first_seen": "2026-12-01T10:00:00Z",
+      "id": "a3",
+      "klass": "KlassERROR",
+      "last_occurrence": "2026-12-01T10:01:00Z",
+      "level": "ERROR",
+      "level_meaning": "Something failed; action needed",
+      "level_rank": 4,
+      "text": "text ERROR"
+    },
+    {
+      "first_seen": "2026-12-01T10:00:00Z",
+      "id": "a2",
+      "klass": "KlassWARNING",
+      "last_occurrence": "2026-12-01T10:01:00Z",
+      "level": "WARNING",
+      "level_meaning": "Something needs attention soon",
+      "level_rank": 3,
+      "text": "text WARNING"
+    },
+    {
+      "first_seen": "2026-12-01T10:00:00Z",
+      "id": "a1",
+      "klass": "KlassNOTICE",
+      "last_occurrence": "2026-12-01T10:01:00Z",
+      "level": "NOTICE",
+      "level_meaning": "Worth knowing; no immediate action",
+      "level_rank": 2,
+      "text": "text NOTICE"
+    },
+    {
+      "first_seen": "2026-12-01T10:00:00Z",
+      "id": "a0",
+      "klass": "KlassINFO",
+      "last_occurrence": "2026-12-01T10:01:00Z",
+      "level": "INFO",
+      "level_meaning": "Informational; no action needed",
+      "level_rank": 1,
+      "text": "text INFO"
+    },
+    {
+      "first_seen": "2026-12-01T10:00:00Z",
+      "id": "html",
+      "klass": "AppUpdate",
+      "last_occurrence": "2026-12-01T10:01:00Z",
+      "level": "INFO",
+      "level_meaning": "Informational; no action needed",
+      "level_rank": 1,
+      "text": "Updates available: foo AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA…"
+    },
+    {
+      "first_seen": "2026-12-01T10:00:00Z",
+      "id": "a7",
+      "klass": "KlassSURPRISE",
+      "last_occurrence": "2026-12-01T10:01:00Z",
+      "level": "SURPRISE",
+      "level_meaning": "Unknown level: not on the TrueNAS scale this server knows; look at the alert text and judge it yourself",
+      "level_rank": 0,
+      "text": "text SURPRISE"
+    }
+  ],
+  "count": 9,
+  "last_sync": "2026-12-01T11:00:00Z",
+  "reachable": true
+}

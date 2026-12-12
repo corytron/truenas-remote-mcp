@@ -279,7 +279,11 @@ func Reconstruct(b Baseline, entries []Entry) Baseline {
 	return *baselineOf(State{Unreachable: !reach, Alerts: alerts, Updates: ups})
 }
 
-// cursorAt mints a cursor at seq for this store (tests).
+// CursorAt mints a cursor at seq for this store. The MCP layer uses it to
+// page a long journal: the cursor of a page ends at its last entry.
+func (s *Store) CursorAt(seq uint64) string { return s.cursorAt(seq) }
+
+// cursorAt mints a cursor at seq for this store.
 func (s *Store) cursorAt(seq uint64) string {
 	var e uint64
 	s.db.View(func(tx *bolt.Tx) error { e = u64(tx.Bucket(bMeta).Get(kEpoch)); return nil })

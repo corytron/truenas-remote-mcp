@@ -140,6 +140,18 @@ Official MCP Go SDK (`modelcontextprotocol/go-sdk`, pinned v1.9.x), streamable H
 
 **Updates.** Each app reports `update_kind`: `version` (a new catalog version) or `image` (same app version, newer container image), with versions where TrueNAS provides them.
 
+**Output shapes and errors (decided in #6).** Every tool returns structured content (JSON, with an output schema) plus the same JSON as text. Field names are snake_case, lists are always arrays (never null), and the golden files in `internal/mcp/testdata/golden/` pin the shapes.
+
+- `list_alerts`: `{reachable, last_sync?, count, alerts[]}`; each alert is `{id, klass, level, level_rank, level_meaning, text, first_seen, last_occurrence}`, sorted by rank (highest first), then age. `text` is the rendered alert text (`formatted`, else `text`). Alert `args` are never returned.
+- `list_app_updates`: `{reachable, last_sync?, count, updates[]}`; each is `{name, state, update_kind, installed_version, latest_version?, custom_app}`, sorted by name. An app with both kinds pending appears twice, once per `update_kind`. The tracker stores the catalog kind as `upgrade`; every tool reports it as `version`.
+- `get_changes`: `{cursor, reset, has_more, baseline?, changes[], reachable, last_sync?}`.
+  - `baseline` (present with no cursor, or when `reset`) is `{nas_reachable, alerts[{id, level, level_rank, level_meaning}], updates[{name, update_kind, latest_version?}]}`.
+  - Each change is `{seq, at, kind, ...}` with alert fields (`alert_id`, `level`, `level_rank`, `level_meaning`, `prev_level`, `reason`) or update fields (`app_name`, `update_kind`, `latest_version`). `alert_new` and `alert_level_changed` also carry `klass` and `text` when the alert is still present.
+  - Paging: at most 200 entries per call. With `has_more: true` the returned cursor sits at the last entry returned; call again with it. Without it the cursor is the journal head.
+- **Link down.** `reachable` and `last_sync` come from the TrueNAS client state. While it is not live (never synced, or disconnected), `list_alerts` and `list_app_updates` return empty lists with `reachable: false`, never the last known data: stale must not read as live. `get_changes` keeps working from the journal (it holds `nas_unreachable`).
+- **Errors** are tool errors (`isError: true`), with the text `{"error":{"code","message"}}`. Codes: `invalid_cursor` (bad signature or malformed: call without a cursor), `nas_error` (the TrueNAS app query failed; no detail is passed on), `internal`. Input that fails the schema is rejected by the SDK as a protocol error. A cursor that is validly signed but old, ahead or foreign is not an error: it yields `reset: true` (§6).
+- **Transport.** Stateless streamable HTTP with JSON responses (no sessions, no standing SSE stream). The handler checks the token audience against the MCP URL itself, as well as `oauth.Server.Verify`.
+
 **Untrusted text (D17).** Alert and app text comes from other software. HTML is stripped, control characters removed, each field capped (1 KiB), and the text returned only inside structured fields labelled as data, never as free-form instructions.
 
 ## 6. Change tracking (server-side, D4)
@@ -178,6 +190,9 @@ Official MCP Go SDK (`modelcontextprotocol/go-sdk`, pinned v1.9.x), streamable H
   - Its own bridge network.
   - Host port 8920 → 8080. The NAS firewall/binding allows only the tunnel source (verified during deployment, O4).
 - **Config and secrets:** environment variables plus files mounted read-only (TrueNAS API key, bootstrap code, cursor HMAC key). Nothing is baked into the image.
+  - Variables (`internal/config`; all `TRUENAS_MCP_`-prefixed): `PUBLIC_URL` (https origin, the issuer; the MCP URL is that plus `/mcp`), `NAS_URL` (`wss://…/api/current`), `NAS_FINGERPRINT`, `NAS_USER` (default `mcp-reader`), `NAS_API_KEY_FILE`, `CURSOR_KEY_FILE` (≥ 16 bytes), `SESSION_KEY_FILE` (≥ 32 bytes), `DATA_DIR` (default `/data`), `LISTEN` (default `:8080`), `CLIENT_IDS` (extra CIMD client_id URLs), `TRUSTED_PROXY_HEADER` + `TRUSTED_PROXY_CIDRS`, `POLL_INTERVAL` (tracker, default 1m), `LOG_LEVEL`. Secrets are only ever read from files. Nothing has a default that names a real host, address or credential; required ones fail the start.
+  - Flags: `--listen`, `--dev-insecure-owner` (development: signs every caller in as the owner; accepted only when the listen address is an explicit loopback IP; without it the process refuses to start until the passkey authenticator, #5, is wired). Subcommand `healthcheck` GETs `/healthz` on loopback.
+  - One `http.Server` carries `/mcp`, the OAuth endpoints and `/healthz` (liveness only: a NAS outage never restarts the container). Logs are slog JSON on stderr; shutdown drains for 15 s.
 - **Image source (D15):** TrueNAS pulls `ghcr.io/corytron/truenas-remote-mcp` pinned to version **and** digest. The cosign signature is verified before every upgrade. No local registry.
 - **Edge:**
   - Caddy site block: AOP client cert required, security headers, request body cap, `X-Forwarded-For` set only from the Cloudflare connecting IP.
@@ -245,6 +260,7 @@ Any change on the NAS, the VPS or Cloudflare is proposed with its exact commands
 | D19 | The owner's environment specifics live only in gitignored `local/`; no private companion repo | 2026-12-12 |
 | D20 | Spec-driven: this contract and issues are the project's memory; chat decisions land here in the same session | 2026-12-12 |
 | D21 | Consent-phishing risk via the shared claude.ai client_id accepted by the owner (warning only, no pairing window); mitigated by the consent notice, the `/sessions` list and Revoke (§3.3) | 2026-12-12 |
+| D22 | MCP tool output shapes, error codes, link-down behaviour and the env/flag names are fixed in §5 and §7 (#6) | 2026-12-12 |
 
 ## 11. Open items
 - **O1:** the exact `client_id` URL claude.ai sends for custom connectors, and whether it sends RFC 8707 `resource`. Capture on first connect, then pin.
