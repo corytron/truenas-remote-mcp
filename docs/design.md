@@ -1,0 +1,228 @@
+# Design contract: truenas-remote-mcp
+
+Status: **approved by the owner on 2026-12-12** (issue #1). This is the text every change builds against. A change that departs from it updates this file in the same PR. Current decisions only: history lives in issues and `docs/archive/`.
+
+Placeholders (the repository is public): public hostname `mcp.example.net`, zone `example.net`, NAS `192.0.2.8`, VPS public address `198.51.100.10`, VPS tunnel address `192.0.2.1`. Real values never appear in tracked files (§9.4).
+
+## 1. Goal
+
+A **remote MCP server for TrueNAS SCALE** that cloud MCP clients (claude.ai custom connectors, scheduled Claude routines, Claude Code) can reach over the internet, safely. That is the difference from the many local, stdio-based TrueNAS MCP servers.
+
+- **v1 is read-only:** TrueNAS alerts, and installed apps with available updates, plus a change feed so a scheduled assistant reports only what is new.
+- **Later:** read-write tools, each behind its own narrower credential and an explicit decision in this contract (§11).
+- **Non-goals for v1:** shell access, starting, stopping or upgrading apps, dismissing alerts, multi-user, multi-NAS.
+
+## 2. Request path and network
+
+```
+MCP client (Anthropic egress IPs) ──HTTPS──> Cloudflare edge: mcp.example.net (proxied)
+   │   WAF: API paths only from Anthropic egress ranges; login paths open, rate-limited
+   ▼   Authenticated Origin Pull: Cloudflare presents a client cert
+VPS (198.51.100.10): Caddy, 443 accepts Cloudflare ranges only and requires the AOP cert
+   ▼   WireGuard
+NAS 192.0.2.8:8920 (reachable only from the tunnel) ──> container :8080 (non-root)
+   ▼   private bridge network; egress only to the TrueNAS API and the client metadata hosts
+TrueNAS middleware  wss://<nas>/api/current  (API key of a user with only ALERT_LIST_READ + APPS_READ)
+```
+
+Path classes:
+
+| Class | Paths | Who calls | Edge rule |
+|---|---|---|---|
+| API | `/mcp`, `/token`, `/.well-known/oauth-protected-resource*`, `/.well-known/oauth-authorization-server` | the client's backend (Anthropic egress) | allow only Anthropic egress ranges, block the rest (D16) |
+| Owner | `/authorize`, `/login/*`, `/consent`, `/sessions*` | the owner's browser | open, rate-limited (Cloudflare + Caddy + app), passkey required (D10) |
+| Health | `/healthz` | the container healthcheck (loopback) | not routed publicly |
+
+Scaling: each further MCP service gets its own subdomain, Caddy site block, NAS host port and container on the same pattern. A write-capable service gets its own TrueNAS user and key, never a wider key on this one.
+
+## 3. Front door: OAuth 2.1 authorization server inside the container
+
+The container is both the MCP resource server and its own minimal authorization server (AS). Single owner. No external identity provider. Written for this project (D9) on the Go standard library's crypto.
+
+### 3.1 Discovery
+- An unauthenticated `/mcp` request gets `401` with `WWW-Authenticate: Bearer resource_metadata="https://mcp.example.net/.well-known/oauth-protected-resource/mcp"`.
+- The RFC 9728 document's `resource` equals the exact MCP URL (`https://mcp.example.net/mcp`). `authorization_servers[0]` is the issuer `https://mcp.example.net`.
+- RFC 8414 metadata includes:
+  - `authorization_endpoint`, `token_endpoint`, `revocation_endpoint`
+  - `code_challenge_methods_supported: ["S256"]`
+  - `grant_types_supported: ["authorization_code","refresh_token"]`
+  - `response_types_supported: ["code"]`
+  - `token_endpoint_auth_methods_supported: ["none"]`
+  - `client_id_metadata_document_supported: true`
+  - `scopes_supported` including `offline_access`
+
+### 3.2 Client registration (CIMD only)
+- `client_id` must be an https URL on the allowlist (config). The defaults are Claude's hosted client metadata document and Claude Code's (`https://claude.ai/oauth/claude-code-client-metadata`). The exact claude.ai custom-connector `client_id` is captured on first connect and pinned (open item O1).
+- The document is fetched with SSRF guards: allowlisted hosts only, public IPs only, no redirects, 64 KiB cap, 5 s timeout, cached per HTTP headers.
+- Its `client_id` must equal the URL exactly. `redirect_uri` must match one of its `redirect_uris` exactly, loopback port-agnostic.
+- No Dynamic Client Registration endpoint.
+
+### 3.3 Authorization
+1. `/authorize` validates the client, the redirect, PKCE S256 and `resource` (defaulting to the single configured resource when absent).
+2. The owner signs in with a passkey (§3.5).
+3. A consent page shows the client's **origin host** (not its self-asserted name) and the scopes.
+4. The authorization code is single-use, expires after 60 s, and is bound to the client, redirect, PKCE challenge and resource.
+
+### 3.4 Tokens
+- **Opaque random tokens** (256-bit), stored only as SHA-256 hashes. `/token` accepts form-encoded requests only.
+- **Access tokens** last 15 min, with audience = the MCP resource URL (checked on every request). They are never passed to TrueNAS.
+- **Refresh tokens:**
+  - They rotate on every use, and the new one is returned in the same response.
+  - **There is no absolute lifetime cap (D11).** A family stays alive while it is used.
+  - **Reuse detection:** presenting a rotated-out refresh token revokes the whole family.
+  - An invalid refresh returns `invalid_grant`.
+- **Revocation (D12):**
+  - `/sessions`, passkey-protected, lists active families (client origin, created, last used, last source IP) with **Revoke** and **Revoke all**.
+  - `truenas-remote-mcp revoke --all` is the backup, run as `docker exec` on the NAS.
+  - RFC 7009 `/revoke` for clients.
+
+### 3.5 Passkey (WebAuthn)
+- `go-webauthn/webauthn`, pinned to an exact version (pre-1.0).
+- RP ID = the public hostname, origin `https://mcp.example.net`. User verification is required. Credentials are discoverable.
+- **Enrollment:**
+  - It is open only while no credential exists, and only with a one-time bootstrap code (from the app's secret config, valid 10 min, single use).
+  - After the first passkey, enrollment closes.
+  - Adding a second passkey requires a signed-in passkey session.
+- **Stored per credential:** ID, public key, sign count, backup flags. A sign-count regression is logged and refused.
+
+## 4. TrueNAS client
+
+- **Connection:** JSON-RPC 2.0 over WebSocket at `wss://<nas>/api/current`. Not `/websocket` (legacy), and not REST (being removed).
+- **Login:** `auth.login_ex` `{"mechanism":"API_KEY_PLAIN","username":…,"api_key":…}`. The old `auth.login_with_api_key` is deprecated.
+- **Credential:**
+  - A dedicated local user (`mcp-reader` by default), no shell, no SMB.
+  - A custom privilege with **only** `ALERT_LIST_READ` + `APPS_READ` (verified as accepted roles on 25.10.8 via `core.get_methods`).
+  - The API key has `expires_at` = 2 years (D6). The server reports "API key expires in N days" through the change feed from 30 days before expiry.
+- **TLS:** verify the NAS certificate by pinning its fingerprint (config), not by skipping verification.
+- **Alerts:** `core.subscribe("alert.list")` gives `collection_update` ADDED/CHANGED/REMOVED events. On every (re)connect: a full `alert.list` resync.
+- **Apps:** `app.query` (it has no event stream).
+  - TrueNAS itself checks catalog and image updates once a day (`docker.state.periodic_check`, 86400 s).
+  - The server rereads apps when the `AppUpdate` alert changes, plus a safety poll every 6 h (D8).
+- **Resilience:** reconnect with jittered exponential backoff, capped at 5 min. Failed logins back off (the middleware sleeps 1–2 s on bad keys).
+
+## 5. MCP tools and output contract
+
+Official MCP Go SDK (`modelcontextprotocol/go-sdk`, pinned v1.9.x), streamable HTTP, behind `auth.RequireBearerToken`. DNS-rebinding and cross-origin protection stay on. All tools are read-only (annotated `readOnlyHint`).
+
+| Tool | Returns |
+|---|---|
+| `list_alerts` | Every current, non-dismissed alert, including TrueNAS's combined `AppUpdate` alert |
+| `list_app_updates` | Every installed app with `upgrade_available` and/or `image_updates_available`, with installed and latest versions |
+| `get_changes(cursor?)` | Changes since `cursor` and the next cursor (§6). With no cursor: the current state as a baseline plus a cursor |
+
+**Alert levels (D7).** Every level is reported, and the client decides what matters. Each alert carries `level` (TrueNAS name), `level_rank` (1–7) and `level_meaning`. The tool descriptions spell out the scale:
+
+| Rank | Level | Meaning given to the client |
+|---|---|---|
+| 1 | INFO | Informational; no action needed |
+| 2 | NOTICE | Worth knowing; no immediate action |
+| 3 | WARNING | Something needs attention soon |
+| 4 | ERROR | Something failed; action needed |
+| 5 | CRITICAL | A failure in progress that needs prompt attention (e.g. a degraded pool) |
+| 6 | ALERT | Serious; act immediately |
+| 7 | EMERGENCY | The system is unusable or data is at risk now |
+
+**Updates.** Each app reports `update_kind`: `version` (a new catalog version) or `image` (same app version, newer container image), with versions where TrueNAS provides them.
+
+**Untrusted text (D17).** Alert and app text comes from other software. HTML is stripped, control characters removed, each field capped (1 KiB), and the text returned only inside structured fields labelled as data, never as free-form instructions.
+
+## 6. Change tracking (server-side, D4)
+
+- **State:** the last-seen sets of alerts (by `uuid`, with level) and app updates (by app name + update kind + latest version), plus an append-only change journal with monotonically increasing sequence numbers. Stored in bbolt on the app's volume. Every write is one transaction.
+- **Change kinds:** `alert_new`, `alert_cleared`, `alert_level_changed`, `update_new`, `update_resolved`, `api_key_expiring`, `nas_unreachable` / `nas_reachable`.
+- **Rules:**
+  - Dismissed alerts produce no change.
+  - The combined `AppUpdate` alert produces no change in `get_changes` (D5): the per-app `update_new` entries replace it.
+- **Cursor:** an opaque, server-signed token (HMAC) encoding the journal sequence. `get_changes(cursor)` returns entries with a sequence above the cursor, in order. A cursor older than journal retention (30 days) returns a fresh baseline with `reset: true`.
+- **Invariants (tested, §8):**
+  - Every state change is delivered exactly once per cursor chain.
+  - No change is lost across a crash or restart at any point.
+  - A flapping alert yields alternating new/cleared entries, never duplicates.
+  - The state reconstructed from baseline + journal equals the live state.
+
+## 7. Container and deployment
+
+- **Image:**
+  - The Go static binary (`CGO_ENABLED=0`, `-trimpath`) on `gcr.io/distroless/static:nonroot`. No shell, no package manager.
+  - Built for `linux/amd64` and `linux/arm64`.
+  - The healthcheck is the binary's own `healthcheck` subcommand.
+- **Runtime (TrueNAS custom app, compose):**
+  - Read-only root filesystem, `cap_drop: [ALL]`, `no-new-privileges`, default seccomp, uid/gid 65532.
+  - Limits: pids 100, memory 128 MiB, CPU 0.5.
+  - One writable volume (`/data`, a dataset on the apps pool) and a tmpfs `/tmp`.
+  - Its own bridge network.
+  - Host port 8920 → 8080. The NAS firewall/binding allows only the tunnel source (verified during deployment, O4).
+- **Config and secrets:** environment variables plus files mounted read-only (TrueNAS API key, bootstrap code, cursor HMAC key). Nothing is baked into the image.
+- **Image source (D15):** TrueNAS pulls `ghcr.io/corytron/truenas-remote-mcp` pinned to version **and** digest. The cosign signature is verified before every upgrade. No local registry.
+- **Edge:**
+  - Caddy site block: AOP client cert required, security headers, request body cap, `X-Forwarded-For` set only from the Cloudflare connecting IP.
+  - Cloudflare: proxied DNS, WAF rules (D16), Bot Fight Mode off (it cannot be skipped per hostname), SSL Full (strict).
+
+## 8. Testing
+
+| Layer | What | Where |
+|---|---|---|
+| Unit | Tools, output shaping, sanitizer, level mapping, config | `go test`, CI |
+| Fuzz | JSON-RPC frame parser, CIMD document parser, `/authorize` and `/token` parameters, WebAuthn response parsing, cursor decoding | Go native fuzzing; long runs locally on the CPU cores, short in CI |
+| Fake middleware | A Go fake TrueNAS JSON-RPC server: alert churn, update cycles, disconnects, restarts, slow and garbage frames, auth failures | `go test`, CI |
+| **GPU Monte Carlo** | The change tracker's state machine ported to a GPU kernel. Millions of random timelines (alerts appear, clear, flap, change level; updates land and are applied; polls at random times; crash or restart between any two writes) check the §6 invariants. A shared fixture proves the Go and GPU implementations agree step for step. | `gpu-toolkit` on the build host, run per change to `internal/changes`; summary in the PR |
+| Contract | Against a real TrueNAS SCALE 25.10 in a disposable KVM guest: the restricted privilege can call `alert.list`, `app.query` and `core.subscribe` and nothing else; field shapes; `{"$date"}` datetimes | local, before each TrueNAS-facing release |
+| OAuth end-to-end | Full flow with a virtual authenticator: discovery → CIMD → passkey → consent → code → token → refresh rotation → reuse detection → revoke | `go test`, CI |
+| Container | Trivy (fail on HIGH/CRITICAL fixable), runs as non-root with a read-only root, no shell present | CI |
+
+## 9. Repository and release
+
+### 9.1 Flow
+Issue first → branch from `main` named with the issue number → PR with "Closes #N", auto-merge armed. Never push to `main`. Small working steps; `tools/check.sh` before each commit.
+
+### 9.2 CI
+- **One job, "Checks",** grows as code lands: private-data and secret scan (gitleaks), then `gofmt`, `go vet`, staticcheck, govulncheck, `go test` (with short fuzz), docker build, Trivy.
+- Dependabot for Go modules, the base image and Actions.
+
+### 9.3 Release
+- On a `vX.Y` tag (prereleases `vX.Y-beta.N`, never moved), with a codename per X.Y (`.github/codenames.json`; the release notes open with the name's meaning from `.github/codename-notes.json`):
+  1. Build amd64 + arm64.
+  2. Attach the SBOM and provenance.
+  3. Sign with cosign keyless (GitHub OIDC).
+  4. Push to GHCR.
+  5. `gh release create --generate-notes`.
+
+### 9.4 Private data
+- No real hostnames, LAN or public addresses, keys, tokens, or names of the owner's apps or pools in any tracked file, issue, PR or commit. Placeholders: see the top of this file.
+- Real values live only in the gitignored `local/` on the automation host (D19).
+- `tools/check.sh` scans for RFC 1918 addresses outside the placeholder set, and for every pattern in `local/private-patterns.txt` when present.
+
+### 9.5 Infrastructure changes
+Any change on the NAS, the VPS or Cloudflare is proposed with its exact commands and undo, and run only after the owner approves it. Each is logged privately in `local/`.
+
+## 10. Decision index
+
+| # | Decision | Date |
+|---|---|---|
+| D1 | Public repo `corytron/truenas-remote-mcp`, Apache-2.0, public image on GHCR. Aimed at anyone with TrueNAS and a cloud MCP client | 2026-12-12 |
+| D2 | Go: one static binary on distroless | 2026-12-12 |
+| D3 | OAuth 2.1 with the AS built into the container; owner signs in with a passkey | 2026-12-12 |
+| D4 | Change tracking is server-side, with a cursor-based `get_changes` | 2026-12-12 |
+| D5 | Report both update kinds; the combined `AppUpdate` alert is dropped from `get_changes` (still in `list_alerts`) | 2026-12-12 |
+| D6 | TrueNAS access through a dedicated user with only `ALERT_LIST_READ` + `APPS_READ`; API key expires after 2 years with a 30-day warning | 2026-12-12 |
+| D7 | Every alert level is reported, with rank and plain meaning; the client decides what matters | 2026-12-12 |
+| D8 | Alerts are event-driven; apps are reread on `AppUpdate` changes plus a 6 h safety poll | 2026-12-12 |
+| D9 | Own minimal AS (not fosite); official MCP Go SDK; go-webauthn pinned | 2026-12-12 |
+| D10 | Owner pages are passkey-only (no Cloudflare Access), rate-limited | 2026-12-12 |
+| D11 | Refresh tokens rotate with reuse detection and no absolute cap | 2026-12-12 |
+| D12 | Owner can revoke logins: `/sessions` page and a `revoke --all` CLI | 2026-12-12 |
+| D13 | CIMD only, allowlisted client_ids, no DCR | 2026-12-12 |
+| D14 | Container listens on 8080; NAS host port 8920 by default | 2026-12-12 |
+| D15 | TrueNAS pulls from GHCR pinned to version + digest, cosign-verified; no local registry | 2026-12-12 |
+| D16 | Cloudflare: API paths limited to Anthropic egress ranges; Bot Fight Mode off; AOP with own cert; origin accepts Cloudflare ranges only | 2026-12-12 |
+| D17 | Alert and app text treated as untrusted data (stripped, capped, structured) | 2026-12-12 |
+| D18 | Anthropic egress ranges are re-checked manually (no scheduled watcher); first suspect if the client starts failing | 2026-12-12 |
+| D19 | The owner's environment specifics live only in gitignored `local/`; no private companion repo | 2026-12-12 |
+| D20 | Spec-driven: this contract and issues are the project's memory; chat decisions land here in the same session | 2026-12-12 |
+
+## 11. Open items
+- **O1:** the exact `client_id` URL claude.ai sends for custom connectors, and whether it sends RFC 8707 `resource`. Capture on first connect, then pin.
+- **O2:** that a key on a user with only the custom privilege is limited to exactly those roles. Prove it in the KVM guest before creating the user on the real NAS.
+- **O3:** Cloudflare token permissions and Free-plan limits (inline IP set size, `starts_with`, rate-limit rule) for the WAF design. Verify against the API before applying.
+- **O4:** how the NAS restricts 8920 to the tunnel source (TrueNAS has no general host firewall UI). Options: bind to a specific address, or rely on the router; decide at deployment with the owner.
+- **O5:** later read-write tools. Each needs its own decision here, its own credential, and a confirmation design.

@@ -1,0 +1,11 @@
+[
+  {"name": "bug", "color": "d73a4a", "description": "Behaves differently from the contract"},
+  {"name": "enhancement", "color": "a2eeef", "description": "New behaviour or an improvement"},
+  {"name": "documentation", "color": "0075ca", "description": "Contract, docs, README"},
+  {"name": "security", "color": "b60205", "description": "Auth, tokens, passkeys, edge, hardening"},
+  {"name": "truenas-api", "color": "fbca04", "description": "TrueNAS middleware API and roles"},
+  {"name": "infra", "color": "5319e7", "description": "Owner-approved change on the NAS, proxy or Cloudflare"},
+  {"name": "testing", "color": "c5def5", "description": "Fake middleware, fuzzing, GPU Monte Carlo, contract tests"},
+  {"name": "question", "color": "d876e3", "description": "A decision for the owner"},
+  {"name": "good first issue", "color": "7057ff", "description": "Small and self-contained"}
+]

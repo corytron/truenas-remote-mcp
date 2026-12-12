@@ -1,0 +1,12 @@
+# Secret and private-data scan (design §9.4). The default gitleaks rules stay on,
+# and this file adds private IPv4 addresses. The placeholders the design uses
+# (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24) are documentation ranges, not
+# private ones, so they never match.
+[extend]
+useDefault = true
+
+[[rules]]
+id = "private-ipv4"
+description = "RFC 1918 address (use a documentation-range placeholder)"
+regex = '''\b(10\.(?:25[0-5]|2[0-4]\d|1?\d?\d)|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\b'''
+keywords = ["10.", "172.", "192.168."]
