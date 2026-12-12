@@ -29,6 +29,10 @@ type frame struct {
 	Err    *RPCError
 
 	IsResponse bool
+	// Ignored: a server-initiated request (method and id) or an error
+	// response with a null id. Neither can be answered or matched; the
+	// reader logs and skips them rather than killing the session.
+	Ignored bool
 }
 
 var errBadFrame = errors.New("truenas: malformed JSON-RPC frame")
@@ -55,6 +59,10 @@ func decodeFrame(b []byte) (frame, error) {
 	}
 	hasID := len(r.ID) > 0 && !bytes.Equal(r.ID, []byte("null"))
 	switch {
+	case hasID && r.Method != "":
+		return frame{Method: r.Method, Ignored: true}, nil
+	case !hasID && r.Method == "" && r.Error != nil:
+		return frame{Err: r.Error, Ignored: true}, nil
 	case hasID && r.Method == "":
 		var id int64
 		if err := json.Unmarshal(r.ID, &id); err != nil {

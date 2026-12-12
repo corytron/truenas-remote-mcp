@@ -101,6 +101,29 @@ type Config struct {
 	EventBuffer    int           // default 1024
 }
 
+// String renders the Config with the API key redacted, so %v and %+v never
+// print it.
+func (c Config) String() string {
+	return fmt.Sprintf("truenas.Config{URL:%q Username:%q APIKey:[redacted] Fingerprint:%q}", c.URL, c.Username, c.Fingerprint)
+}
+
+// GoString covers %#v.
+func (c Config) GoString() string { return c.String() }
+
+// LogValue implements slog.LogValuer: the API key is never logged.
+func (c Config) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("url", c.URL),
+		slog.String("username", c.Username),
+		slog.String("api_key", "[redacted]"),
+		slog.String("fingerprint", c.Fingerprint),
+	)
+}
+
+// maxResyncBuffer caps events held while a resync is in flight; past it the
+// session is dropped and the reconnect resyncs from scratch.
+const maxResyncBuffer = 10000
+
 // Status is a point-in-time view of the connection for health reporting.
 type Status struct {
 	Connected  bool
@@ -122,7 +145,9 @@ type Client struct {
 	nextID  atomic.Int64
 
 	mu       sync.Mutex
-	conn     *websocket.Conn // nil unless ready for RPC
+	conn     *websocket.Conn // nil unless logged in (ready for RPC)
+	sess     uint64          // current session id; bumped at start and end of each session
+	syncedAt time.Time       // when the current session finished its first sync
 	pending  map[int64]chan frame
 	alerts   map[string]Alert
 	gen      uint64
@@ -239,9 +264,9 @@ func (c *Client) Apps(ctx context.Context) ([]App, error) {
 func (c *Client) Run(ctx context.Context) error {
 	delay := c.cfg.BackoffInitial
 	for {
-		start := time.Now()
 		c.mu.Lock()
 		c.status.Attempts++
+		c.syncedAt = time.Time{}
 		c.mu.Unlock()
 		err := c.session(ctx)
 		if ctx.Err() != nil {
@@ -252,21 +277,44 @@ func (c *Client) Run(ctx context.Context) error {
 		if err != nil {
 			c.status.LastError = err.Error()
 		}
+		synced := c.syncedAt
 		c.mu.Unlock()
 		c.log.Warn("truenas session ended", "err", err)
-		if time.Since(start) >= c.cfg.StableAfter && !errors.Is(err, ErrAuth) {
+		// Stable means the session stayed synced for StableAfter, so a
+		// login that hangs does not count.
+		if !synced.IsZero() && time.Since(synced) >= c.cfg.StableAfter && !errors.Is(err, ErrAuth) {
 			delay = c.cfg.BackoffInitial
 		}
-		// Jitter: wait between 50% and 100% of the current delay.
-		wait := delay/2 + time.Duration(rand.Int64N(int64(delay/2)+1))
+		wait := backoffWait(delay, c.cfg.BackoffMax, rand.Float64())
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(wait):
 		}
-		delay = min(delay*2, c.cfg.BackoffMax)
+		delay = nextDelay(delay, c.cfg.BackoffMax)
 	}
 }
+
+// backoffWait is the jittered wait before a reconnect: frac in [0,1) picks a
+// point between 50% and 100% of delay, with delay capped at max first.
+func backoffWait(delay, max time.Duration, frac float64) time.Duration {
+	if delay > max {
+		delay = max
+	}
+	frac = min(max64(frac, 0), 1)
+	half := delay / 2
+	return half + time.Duration(frac*float64(delay-half))
+}
+
+func max64(a, b float64) float64 {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+// nextDelay doubles delay up to max.
+func nextDelay(delay, max time.Duration) time.Duration { return min(delay*2, max) }
 
 func (c *Client) tlsConfig() *tls.Config {
 	return &tls.Config{
@@ -305,11 +353,13 @@ func (c *Client) session(ctx context.Context) error {
 
 	readErr := make(chan error, 1)
 	c.mu.Lock()
-	c.conn = conn
+	c.sess++
+	sid := c.sess
 	c.mu.Unlock()
 	go func() { readErr <- c.readLoop(ctx, conn) }()
 	defer func() {
 		c.mu.Lock()
+		c.sess++ // a setup still running for this session can no longer commit
 		c.conn = nil
 		for id, ch := range c.pending {
 			close(ch)
@@ -319,7 +369,7 @@ func (c *Client) session(ctx context.Context) error {
 	}()
 
 	setup := make(chan error, 1)
-	go func() { setup <- c.setup(ctx) }()
+	go func() { setup <- c.setup(ctx, conn, sid) }()
 	select {
 	case err := <-setup:
 		if err != nil {
@@ -356,12 +406,14 @@ func (c *Client) session(ctx context.Context) error {
 	}
 }
 
+var errStaleSession = errors.New("truenas: session ended during setup")
+
 // setup logs in, subscribes, and resyncs.
-func (c *Client) setup(ctx context.Context) error {
+func (c *Client) setup(ctx context.Context, conn *websocket.Conn, sid uint64) error {
 	var login struct {
 		ResponseType string `json:"response_type"`
 	}
-	err := c.call(ctx, "auth.login_ex", []any{map[string]string{
+	err := c.callOn(ctx, conn, "auth.login_ex", []any{map[string]string{
 		"mechanism": "API_KEY_PLAIN",
 		"username":  c.cfg.Username,
 		"api_key":   c.cfg.APIKey,
@@ -380,20 +432,29 @@ func (c *Client) setup(ctx context.Context) error {
 		return fmt.Errorf("%w: %s", ErrAuth, login.ResponseType)
 	}
 	c.mu.Lock()
+	if c.sess != sid {
+		c.mu.Unlock()
+		return errStaleSession
+	}
 	c.status.LoginFails = 0
 	c.buffer, c.resyncng = nil, true
+	c.conn = conn // RPC is usable only once logged in
 	c.mu.Unlock()
 
 	// Subscribe before listing, so nothing falls in the gap; events that
 	// arrive during the list are replayed over it.
-	if err := c.call(ctx, "core.subscribe", []any{"alert.list"}, nil); err != nil {
+	if err := c.callOn(ctx, conn, "core.subscribe", []any{"alert.list"}, nil); err != nil {
 		return fmt.Errorf("subscribe: %w", err)
 	}
 	var list []Alert
-	if err := c.call(ctx, "alert.list", []any{}, &list); err != nil {
+	if err := c.callOn(ctx, conn, "alert.list", []any{}, &list); err != nil {
 		return fmt.Errorf("alert.list: %w", err)
 	}
 	c.mu.Lock()
+	if c.sess != sid {
+		c.mu.Unlock()
+		return errStaleSession
+	}
 	c.alerts = make(map[string]Alert, len(list))
 	for _, a := range list {
 		c.alerts[a.Ident()] = a
@@ -408,6 +469,7 @@ func (c *Client) setup(ctx context.Context) error {
 	c.status.Connected = true
 	c.status.LastError = ""
 	c.status.LastSync = time.Now()
+	c.syncedAt = c.status.LastSync
 	c.mu.Unlock()
 	c.emit(Event{Kind: EventResync})
 	return nil
@@ -435,6 +497,18 @@ func (c *Client) emit(ev Event) {
 
 // call sends a request and decodes the result into out (nil to discard).
 func (c *Client) call(ctx context.Context, method string, params any, out any) error {
+	c.mu.Lock()
+	conn := c.conn
+	c.mu.Unlock()
+	if conn == nil {
+		return ErrNotConnected
+	}
+	return c.callOn(ctx, conn, method, params, out)
+}
+
+// callOn is call on an explicit connection (setup uses it before conn is
+// published).
+func (c *Client) callOn(ctx context.Context, conn *websocket.Conn, method string, params any, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, c.cfg.RequestTimeout)
 	defer cancel()
 	id := c.nextID.Add(1)
@@ -444,11 +518,6 @@ func (c *Client) call(ctx context.Context, method string, params any, out any) e
 	}
 	ch := make(chan frame, 1)
 	c.mu.Lock()
-	conn := c.conn
-	if conn == nil {
-		c.mu.Unlock()
-		return ErrNotConnected
-	}
 	c.pending[id] = ch
 	c.mu.Unlock()
 	defer func() {
@@ -495,6 +564,10 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn) error {
 			conn.Close(websocket.StatusUnsupportedData, "bad frame")
 			return err
 		}
+		if f.Ignored {
+			c.log.Warn("ignoring unanswerable frame", "method", f.Method, "err", f.Err)
+			continue
+		}
 		if f.IsResponse {
 			c.mu.Lock()
 			ch := c.pending[f.ID]
@@ -506,26 +579,35 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn) error {
 			continue
 		}
 		if f.Method == "collection_update" {
-			c.handleUpdate(f.Params)
+			if err := c.handleUpdate(f.Params); err != nil {
+				conn.Close(websocket.StatusPolicyViolation, "unusable alert event")
+				return err
+			}
 		}
 	}
 }
 
-func (c *Client) handleUpdate(params json.RawMessage) {
+// handleUpdate applies one collection_update. An alert.list event that
+// cannot be applied (undecodable, no id, no fields for added/changed, or an
+// overflowing resync buffer) returns an error: the session is dropped and the
+// reconnect resyncs, rather than letting the mirror drift silently.
+func (c *Client) handleUpdate(params json.RawMessage) error {
 	var u collectionUpdate
-	if err := json.Unmarshal(params, &u); err != nil || u.Collection != "alert.list" {
-		return
+	if err := json.Unmarshal(params, &u); err != nil {
+		return fmt.Errorf("truenas: undecodable collection_update: %w", err)
+	}
+	if u.Collection != "alert.list" {
+		return nil
 	}
 	kind := u.kind()
 	if kind == 0 {
-		return
+		return errors.New("truenas: alert.list event of unknown kind")
 	}
 	ev := Event{Kind: kind, ID: u.idString()}
 	if len(u.Fields) > 0 && string(u.Fields) != "null" {
 		var a Alert
 		if err := json.Unmarshal(u.Fields, &a); err != nil {
-			c.log.Warn("undecodable alert event", "err", err)
-			return
+			return fmt.Errorf("truenas: undecodable alert event: %w", err)
 		}
 		ev.Alert = &a
 		if ev.ID == "" {
@@ -533,16 +615,21 @@ func (c *Client) handleUpdate(params json.RawMessage) {
 		}
 	}
 	if ev.ID == "" || (kind != EventRemoved && ev.Alert == nil) {
-		return
+		return errors.New("truenas: alert.list event without usable id or fields")
 	}
 	c.mu.Lock()
 	if c.resyncng {
+		if len(c.buffer) >= maxResyncBuffer {
+			c.mu.Unlock()
+			return errors.New("truenas: resync buffer overflow")
+		}
 		c.buffer = append(c.buffer, ev)
 		c.mu.Unlock()
-		return
+		return nil
 	}
 	c.applyLocked(ev)
 	c.gen++
 	c.mu.Unlock()
 	c.emit(ev)
+	return nil
 }
