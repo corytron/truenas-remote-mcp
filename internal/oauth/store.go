@@ -93,6 +93,8 @@ type Store interface {
 	ListFamilies() ([]Family, error)
 	// RevokeFamily deletes the family and every token in it.
 	RevokeFamily(id string) (bool, error)
+	// DeleteCodes drops every pending authorization code.
+	DeleteCodes() error
 	// Purge drops expired codes and access tokens.
 	Purge(now time.Time) error
 	Close() error
@@ -236,6 +238,13 @@ func (m *MemStore) Purge(now time.Time) error {
 			delete(m.access, h)
 		}
 	}
+	return nil
+}
+
+func (m *MemStore) DeleteCodes() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.codes = map[string]CodeRecord{}
 	return nil
 }
 

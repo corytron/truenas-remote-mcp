@@ -42,6 +42,13 @@ type OwnerAuthenticator interface {
 	SignedIn(r *http.Request) (session.Session, bool)
 }
 
+// OwnerRoutes is optionally implemented by an OwnerAuthenticator that serves
+// pages of its own (the passkey sign-in page, WebAuthn ceremonies). Its
+// handler is mounted under /login/ and sees the full request path.
+type OwnerRoutes interface {
+	Routes() http.Handler
+}
+
 // Config configures a Server.
 type Config struct {
 	Issuer   string // https://mcp.example.net
@@ -136,6 +143,9 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Store == nil || cfg.Owner == nil || cfg.Sessions == nil {
 		return nil, errors.New("oauth: Store, Owner and Sessions are required")
 	}
+	if !cfg.Sessions.HasStore() {
+		return nil, errors.New("oauth: Sessions needs a server-side store (SetStore) so sign-out can revoke")
+	}
 	iu, err := url.Parse(cfg.Issuer)
 	if err != nil || iu.Scheme != "https" || iu.Host == "" || iu.Path != "" {
 		return nil, errors.New("oauth: Issuer must be an https origin without a path")
@@ -189,6 +199,12 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /authorize", s.limiter.Middleware(http.HandlerFunc(s.handleAuthorize)))
 	mux.Handle("POST /consent", s.limiter.Middleware(http.HandlerFunc(s.handleConsent)))
 	mux.Handle("POST /login/finish", s.limiter.Middleware(http.HandlerFunc(s.handleLoginFinish)))
+	// Owner pages: the authenticator's own routes (login page, ceremonies) and
+	// the /sessions page. "POST /login/finish" above is more specific.
+	if or, ok := s.cfg.Owner.(OwnerRoutes); ok {
+		mux.Handle("/login/", s.limiter.Middleware(or.Routes()))
+	}
+	s.mountSessions(mux)
 	mux.Handle("POST /token", s.tokLim.Middleware(http.HandlerFunc(s.handleToken)))
 	mux.Handle("POST /revoke", s.tokLim.Middleware(http.HandlerFunc(s.handleRevoke)))
 	return mux
@@ -824,18 +840,4 @@ func (s *Server) RevokeSession(_ context.Context, id string) error {
 
 // RevokeAll revokes every grant (the backup CLI calls this) and returns how
 // many were removed.
-func (s *Server) RevokeAll(_ context.Context) (int, error) {
-	fams, err := s.cfg.Store.ListFamilies()
-	if err != nil {
-		return 0, err
-	}
-	n := 0
-	for _, f := range fams {
-		if ok, err := s.cfg.Store.RevokeFamily(f.ID); err != nil {
-			return n, err
-		} else if ok {
-			n++
-		}
-	}
-	return n, nil
-}
+func (s *Server) RevokeAll(_ context.Context) (int, error) { return RevokeAll(s.cfg.Store) }

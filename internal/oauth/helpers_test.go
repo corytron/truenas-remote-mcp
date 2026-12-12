@@ -106,6 +106,7 @@ func newEnv(t *testing.T, store Store) *env {
 		t.Fatal(err)
 	}
 	mgr.Now = e.now
+	mgr.SetStore(session.NewMemStore())
 	var clients []AllowedClient
 	for _, p := range []string{"/client.json", "/redirect.json", "/big.json", "/valid-big.json", "/pinned.json"} {
 		clients = append(clients, AllowedClient{ID: e.cimd.URL + p})
@@ -291,5 +292,6 @@ func mustMgr() *session.Manager {
 	if err != nil {
 		panic(err)
 	}
+	m.SetStore(session.NewMemStore())
 	return m
 }
