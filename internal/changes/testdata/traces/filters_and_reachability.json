@@ -1,0 +1,11 @@
+{"name":"filters_and_reachability","steps":[
+{"input":{"at":10,"live":true},"entries":[]},
+{"input":{"at":20,"live":true,"alerts":[{"id":"d1","level":"ERROR","klass":"X","dismissed":true},{"id":"u1","level":"INFO","klass":"AppUpdate"},{"id":"a1","level":"ERROR","klass":"X"}]},"entries":[
+{"seq":1,"at":20,"kind":"alert_new","id":"a1","level":"ERROR"}]},
+{"input":{"at":30,"live":false,"alerts":[]},"entries":[{"seq":2,"at":30,"kind":"nas_unreachable"}]},
+{"input":{"at":40,"live":false},"entries":[]},
+{"input":{"at":50,"live":true,"alerts":[{"id":"d1","level":"ERROR","klass":"X"},{"id":"a1","level":"ERROR","klass":"X","dismissed":true}]},"entries":[
+{"seq":3,"at":50,"kind":"nas_reachable"},
+{"seq":4,"at":50,"kind":"alert_cleared","id":"a1","level":"ERROR"},
+{"seq":5,"at":50,"kind":"alert_new","id":"d1","level":"ERROR"}]}
+]}

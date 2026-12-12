@@ -141,6 +141,12 @@ Official MCP Go SDK (`modelcontextprotocol/go-sdk`, pinned v1.9.x), streamable H
   - Dismissed alerts produce no change.
   - The combined `AppUpdate` alert produces no change in `get_changes` (D5): the per-app `update_new` entries replace it.
 - **Cursor:** an opaque, server-signed token (HMAC) encoding the journal sequence. `get_changes(cursor)` returns entries with a sequence above the cursor, in order. A cursor older than journal retention (30 days) returns a fresh baseline with `reset: true`.
+- **Implementation notes (internal/changes):**
+  - The core is a pure `Step(State, Input) -> (State, []Entry)`; bbolt, the clock and the TrueNAS client sit outside it, so the GPU port mirrors Step and replays `internal/changes/testdata/` traces (`traces/*.json` by hand, `golden/random_seed42.json` seeded).
+  - The first live observation only learns the sets (no `alert_new` for what already existed); the baseline carries them.
+  - A dismissed alert counts as absent: it produces no `alert_new`, and an alert that becomes dismissed yields `alert_cleared` (otherwise baseline + journal could not equal the live set). Undismissing yields `alert_new`.
+  - When the client is not live, only `nas_unreachable` / `nas_reachable` are tracked; stale alert data is ignored. A failed `app.query` leaves the update set untouched.
+  - Cursor: base64url(version | store epoch | seq | HMAC-SHA256). The epoch is random per store file, so a wiped store resets old cursors. A validly signed cursor that is older than the retention floor, ahead of the head, or from another epoch gets a baseline with `reset: true`; a bad signature is an error.
 - **Invariants (tested, §8):**
   - Every state change is delivered exactly once per cursor chain.
   - No change is lost across a crash or restart at any point.
