@@ -1,0 +1,8 @@
+# Private notes, environment facts, tokens and keys: never tracked (design §9.4).
+local/
+build/
+dist/
+*.test
+*.out
+coverage.*
+.DS_Store
