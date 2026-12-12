@@ -1,0 +1,532 @@
+// Package truenas is the TrueNAS middleware client (design §4): JSON-RPC 2.0
+// over a WebSocket at /api/current, API-key login, pinned TLS, an alert
+// mirror kept current by core.subscribe("alert.list") plus a full resync on
+// every (re)connect, and app.query.
+//
+// The surface the change tracker (#4) uses is small:
+//
+//	c, _ := truenas.New(cfg)
+//	go c.Run(ctx)                 // connect, mirror, reconnect until ctx ends
+//	alerts, gen, ok := c.Snapshot() // current alerts; ok=false until first sync
+//	for ev := range c.Events()    // hints that something changed
+//	apps, err := c.Apps(ctx)      // app.query on demand
+//
+// Snapshot is authoritative; Events are hints (a slow consumer may miss some,
+// see Dropped). Every successful resync emits EventResync.
+package truenas
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"crypto/tls"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math/rand/v2"
+	"net/http"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+// Errors callers can test with errors.Is.
+var (
+	ErrAuth         = errors.New("truenas: login rejected")
+	ErrNotConnected = errors.New("truenas: not connected")
+)
+
+// EventKind says what an Event is.
+type EventKind int
+
+const (
+	// EventResync: the alert mirror was replaced after (re)connecting.
+	EventResync EventKind = iota + 1
+	EventAdded
+	EventChanged
+	EventRemoved
+)
+
+func (k EventKind) String() string {
+	switch k {
+	case EventResync:
+		return "resync"
+	case EventAdded:
+		return "added"
+	case EventChanged:
+		return "changed"
+	case EventRemoved:
+		return "removed"
+	}
+	return "unknown"
+}
+
+// Event is a change to the alert mirror. Alert is set for added/changed and,
+// when the middleware sent fields, for removed; ID is always set except for
+// resync.
+type Event struct {
+	Kind  EventKind
+	ID    string
+	Alert *Alert
+}
+
+// Config configures a Client.
+type Config struct {
+	// URL is the WebSocket endpoint, e.g. "wss://192.0.2.8/api/current".
+	URL string
+	// Username and APIKey are the dedicated read-only user's credentials.
+	Username string
+	APIKey   string
+	// Fingerprint is the SHA-256 of the NAS certificate (DER), hex, colons
+	// optional. Required: verification is never skipped.
+	Fingerprint string
+
+	Logger *slog.Logger
+
+	// Backoff for reconnects. Defaults: 1 s initial, 5 min cap, session
+	// counts as stable after 30 s.
+	BackoffInitial time.Duration
+	BackoffMax     time.Duration
+	StableAfter    time.Duration
+
+	RequestTimeout time.Duration // default 30 s
+	PingInterval   time.Duration // default 30 s
+	MaxFrameBytes  int64         // default 8 MiB
+	EventBuffer    int           // default 1024
+}
+
+// Status is a point-in-time view of the connection for health reporting.
+type Status struct {
+	Connected  bool
+	LastSync   time.Time // last successful alert resync
+	LastError  string    // last connection or login failure, "" if none
+	Attempts   int       // connection attempts so far
+	LoginFails int       // consecutive rejected logins
+	Dropped    uint64    // events dropped because the consumer lagged
+}
+
+// Client talks to one TrueNAS middleware. Safe for concurrent use.
+type Client struct {
+	cfg    Config
+	log    *slog.Logger
+	pin    []byte
+	events chan Event
+
+	dropped atomic.Uint64
+	nextID  atomic.Int64
+
+	mu       sync.Mutex
+	conn     *websocket.Conn // nil unless ready for RPC
+	pending  map[int64]chan frame
+	alerts   map[string]Alert
+	gen      uint64
+	synced   bool
+	buffer   []Event // events received while a resync is in flight
+	resyncng bool
+	status   Status
+}
+
+// New validates cfg and returns a Client. It does not connect; call Run.
+func New(cfg Config) (*Client, error) {
+	if !strings.HasPrefix(cfg.URL, "wss://") {
+		return nil, errors.New("truenas: URL must be wss://")
+	}
+	if cfg.Username == "" || cfg.APIKey == "" {
+		return nil, errors.New("truenas: username and api key are required")
+	}
+	pin, err := ParseFingerprint(cfg.Fingerprint)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.New(slog.DiscardHandler)
+	}
+	def := func(d *time.Duration, v time.Duration) {
+		if *d <= 0 {
+			*d = v
+		}
+	}
+	def(&cfg.BackoffInitial, time.Second)
+	def(&cfg.BackoffMax, 5*time.Minute)
+	def(&cfg.StableAfter, 30*time.Second)
+	def(&cfg.RequestTimeout, 30*time.Second)
+	def(&cfg.PingInterval, 30*time.Second)
+	if cfg.MaxFrameBytes <= 0 {
+		cfg.MaxFrameBytes = 8 << 20
+	}
+	if cfg.EventBuffer <= 0 {
+		cfg.EventBuffer = 1024
+	}
+	return &Client{
+		cfg:     cfg,
+		log:     cfg.Logger,
+		pin:     pin,
+		events:  make(chan Event, cfg.EventBuffer),
+		pending: map[int64]chan frame{},
+		alerts:  map[string]Alert{},
+	}, nil
+}
+
+// ParseFingerprint decodes a SHA-256 fingerprint ("ab:cd:..." or plain hex).
+func ParseFingerprint(s string) ([]byte, error) {
+	s = strings.ReplaceAll(strings.TrimSpace(s), ":", "")
+	b, err := hex.DecodeString(s)
+	if err != nil || len(b) != sha256.Size {
+		return nil, errors.New("truenas: fingerprint must be a SHA-256 in hex (32 bytes)")
+	}
+	return b, nil
+}
+
+// Events returns the event channel. It is never closed.
+func (c *Client) Events() <-chan Event { return c.events }
+
+// Snapshot returns a copy of the mirrored alerts (sorted by id), a generation
+// counter that increases on every change, and whether a first sync has
+// completed. While disconnected it keeps returning the last known state.
+func (c *Client) Snapshot() (alerts []Alert, gen uint64, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	alerts = make([]Alert, 0, len(c.alerts))
+	for _, a := range c.alerts {
+		alerts = append(alerts, a)
+	}
+	sort.Slice(alerts, func(i, j int) bool { return alerts[i].Ident() < alerts[j].Ident() })
+	return alerts, c.gen, c.synced
+}
+
+// Status reports connection health.
+func (c *Client) Status() Status {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := c.status
+	s.Dropped = c.dropped.Load()
+	return s
+}
+
+// Apps runs app.query and returns every installed app.
+func (c *Client) Apps(ctx context.Context) ([]App, error) {
+	var apps []App
+	if err := c.call(ctx, "app.query", []any{[]any{}}, &apps); err != nil {
+		return nil, err
+	}
+	return apps, nil
+}
+
+// Run connects and keeps the mirror current until ctx ends, reconnecting with
+// jittered exponential backoff. It always returns ctx.Err().
+func (c *Client) Run(ctx context.Context) error {
+	delay := c.cfg.BackoffInitial
+	for {
+		start := time.Now()
+		c.mu.Lock()
+		c.status.Attempts++
+		c.mu.Unlock()
+		err := c.session(ctx)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		c.mu.Lock()
+		c.status.Connected = false
+		if err != nil {
+			c.status.LastError = err.Error()
+		}
+		c.mu.Unlock()
+		c.log.Warn("truenas session ended", "err", err)
+		if time.Since(start) >= c.cfg.StableAfter && !errors.Is(err, ErrAuth) {
+			delay = c.cfg.BackoffInitial
+		}
+		// Jitter: wait between 50% and 100% of the current delay.
+		wait := delay/2 + time.Duration(rand.Int64N(int64(delay/2)+1))
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+		delay = min(delay*2, c.cfg.BackoffMax)
+	}
+}
+
+func (c *Client) tlsConfig() *tls.Config {
+	return &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		// The chain is not checked: the leaf is pinned instead (design §4).
+		// VerifyConnection below makes this a hard check, not a skip.
+		InsecureSkipVerify: true, //nolint:gosec
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if len(cs.PeerCertificates) == 0 {
+				return errors.New("truenas: no server certificate")
+			}
+			sum := sha256.Sum256(cs.PeerCertificates[0].Raw)
+			if subtle.ConstantTimeCompare(sum[:], c.pin) != 1 {
+				return errors.New("truenas: certificate fingerprint does not match the pin")
+			}
+			return nil
+		},
+	}
+}
+
+// session runs one connection from dial to loss.
+func (c *Client) session(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	hc := &http.Client{Transport: &http.Transport{TLSClientConfig: c.tlsConfig(), ForceAttemptHTTP2: false}}
+	defer hc.CloseIdleConnections()
+	dctx, dcancel := context.WithTimeout(ctx, c.cfg.RequestTimeout)
+	conn, _, err := websocket.Dial(dctx, c.cfg.URL, &websocket.DialOptions{HTTPClient: hc})
+	dcancel()
+	if err != nil {
+		return fmt.Errorf("dial: %w", err)
+	}
+	defer conn.CloseNow()
+	conn.SetReadLimit(c.cfg.MaxFrameBytes)
+
+	readErr := make(chan error, 1)
+	c.mu.Lock()
+	c.conn = conn
+	c.mu.Unlock()
+	go func() { readErr <- c.readLoop(ctx, conn) }()
+	defer func() {
+		c.mu.Lock()
+		c.conn = nil
+		for id, ch := range c.pending {
+			close(ch)
+			delete(c.pending, id)
+		}
+		c.mu.Unlock()
+	}()
+
+	setup := make(chan error, 1)
+	go func() { setup <- c.setup(ctx) }()
+	select {
+	case err := <-setup:
+		if err != nil {
+			return err
+		}
+	case err := <-readErr:
+		return err
+	}
+
+	ping := time.NewTicker(c.cfg.PingInterval)
+	defer ping.Stop()
+	pingFail := make(chan error, 1)
+	for {
+		select {
+		case err := <-readErr:
+			return err
+		case <-ctx.Done():
+			conn.Close(websocket.StatusNormalClosure, "")
+			return ctx.Err()
+		case <-ping.C:
+			go func() {
+				pctx, pc := context.WithTimeout(ctx, c.cfg.RequestTimeout)
+				defer pc()
+				if err := conn.Ping(pctx); err != nil {
+					select {
+					case pingFail <- fmt.Errorf("ping: %w", err):
+					default:
+					}
+				}
+			}()
+		case err := <-pingFail:
+			return err
+		}
+	}
+}
+
+// setup logs in, subscribes, and resyncs.
+func (c *Client) setup(ctx context.Context) error {
+	var login struct {
+		ResponseType string `json:"response_type"`
+	}
+	err := c.call(ctx, "auth.login_ex", []any{map[string]string{
+		"mechanism": "API_KEY_PLAIN",
+		"username":  c.cfg.Username,
+		"api_key":   c.cfg.APIKey,
+	}}, &login)
+	if err != nil {
+		var re *RPCError
+		if errors.As(err, &re) {
+			return fmt.Errorf("%w: %s", ErrAuth, re.Message)
+		}
+		return fmt.Errorf("login: %w", err)
+	}
+	if login.ResponseType != "SUCCESS" {
+		c.mu.Lock()
+		c.status.LoginFails++
+		c.mu.Unlock()
+		return fmt.Errorf("%w: %s", ErrAuth, login.ResponseType)
+	}
+	c.mu.Lock()
+	c.status.LoginFails = 0
+	c.buffer, c.resyncng = nil, true
+	c.mu.Unlock()
+
+	// Subscribe before listing, so nothing falls in the gap; events that
+	// arrive during the list are replayed over it.
+	if err := c.call(ctx, "core.subscribe", []any{"alert.list"}, nil); err != nil {
+		return fmt.Errorf("subscribe: %w", err)
+	}
+	var list []Alert
+	if err := c.call(ctx, "alert.list", []any{}, &list); err != nil {
+		return fmt.Errorf("alert.list: %w", err)
+	}
+	c.mu.Lock()
+	c.alerts = make(map[string]Alert, len(list))
+	for _, a := range list {
+		c.alerts[a.Ident()] = a
+	}
+	buffered := c.buffer
+	c.buffer, c.resyncng = nil, false
+	for _, ev := range buffered {
+		c.applyLocked(ev)
+	}
+	c.synced = true
+	c.gen++
+	c.status.Connected = true
+	c.status.LastError = ""
+	c.status.LastSync = time.Now()
+	c.mu.Unlock()
+	c.emit(Event{Kind: EventResync})
+	return nil
+}
+
+// applyLocked applies an incremental event to the mirror.
+func (c *Client) applyLocked(ev Event) {
+	switch ev.Kind {
+	case EventAdded, EventChanged:
+		if ev.Alert != nil {
+			c.alerts[ev.ID] = *ev.Alert
+		}
+	case EventRemoved:
+		delete(c.alerts, ev.ID)
+	}
+}
+
+func (c *Client) emit(ev Event) {
+	select {
+	case c.events <- ev:
+	default:
+		c.dropped.Add(1)
+	}
+}
+
+// call sends a request and decodes the result into out (nil to discard).
+func (c *Client) call(ctx context.Context, method string, params any, out any) error {
+	ctx, cancel := context.WithTimeout(ctx, c.cfg.RequestTimeout)
+	defer cancel()
+	id := c.nextID.Add(1)
+	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+	if err != nil {
+		return err
+	}
+	ch := make(chan frame, 1)
+	c.mu.Lock()
+	conn := c.conn
+	if conn == nil {
+		c.mu.Unlock()
+		return ErrNotConnected
+	}
+	c.pending[id] = ch
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
+	}()
+	if err := conn.Write(ctx, websocket.MessageText, body); err != nil {
+		return fmt.Errorf("write %s: %w", method, err)
+	}
+	select {
+	case f, ok := <-ch:
+		if !ok {
+			return fmt.Errorf("%s: %w", method, ErrNotConnected)
+		}
+		if f.Err != nil {
+			return f.Err
+		}
+		if out != nil {
+			if err := json.Unmarshal(f.Result, out); err != nil {
+				return fmt.Errorf("%s: decode result: %w", method, err)
+			}
+		}
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("%s: %w", method, ctx.Err())
+	}
+}
+
+// readLoop dispatches frames until the connection fails. A frame that does
+// not decode ends the session: the mirror's consistency can't be trusted
+// after that, and the reconnect resyncs.
+func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn) error {
+	for {
+		typ, data, err := conn.Read(ctx)
+		if err != nil {
+			return fmt.Errorf("read: %w", err)
+		}
+		if typ != websocket.MessageText {
+			return errors.New("truenas: binary frame")
+		}
+		f, err := decodeFrame(data)
+		if err != nil {
+			conn.Close(websocket.StatusUnsupportedData, "bad frame")
+			return err
+		}
+		if f.IsResponse {
+			c.mu.Lock()
+			ch := c.pending[f.ID]
+			delete(c.pending, f.ID)
+			c.mu.Unlock()
+			if ch != nil {
+				ch <- f
+			}
+			continue
+		}
+		if f.Method == "collection_update" {
+			c.handleUpdate(f.Params)
+		}
+	}
+}
+
+func (c *Client) handleUpdate(params json.RawMessage) {
+	var u collectionUpdate
+	if err := json.Unmarshal(params, &u); err != nil || u.Collection != "alert.list" {
+		return
+	}
+	kind := u.kind()
+	if kind == 0 {
+		return
+	}
+	ev := Event{Kind: kind, ID: u.idString()}
+	if len(u.Fields) > 0 && string(u.Fields) != "null" {
+		var a Alert
+		if err := json.Unmarshal(u.Fields, &a); err != nil {
+			c.log.Warn("undecodable alert event", "err", err)
+			return
+		}
+		ev.Alert = &a
+		if ev.ID == "" {
+			ev.ID = a.Ident()
+		}
+	}
+	if ev.ID == "" || (kind != EventRemoved && ev.Alert == nil) {
+		return
+	}
+	c.mu.Lock()
+	if c.resyncng {
+		c.buffer = append(c.buffer, ev)
+		c.mu.Unlock()
+		return
+	}
+	c.applyLocked(ev)
+	c.gen++
+	c.mu.Unlock()
+	c.emit(ev)
+}
