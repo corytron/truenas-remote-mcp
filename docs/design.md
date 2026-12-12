@@ -208,7 +208,7 @@ Official MCP Go SDK (`modelcontextprotocol/go-sdk`, pinned v1.9.x), streamable H
 | Fuzz | JSON-RPC frame parser, CIMD document parser, `/authorize` and `/token` parameters, WebAuthn response parsing, cursor decoding | Go native fuzzing; long runs locally on the CPU cores, short in CI |
 | Fake middleware | A Go fake TrueNAS JSON-RPC server: alert churn, update cycles, disconnects, restarts, slow and garbage frames, auth failures | `go test`, CI |
 | **GPU Monte Carlo** | The change tracker's state machine ported to a GPU kernel. Millions of random timelines (alerts appear, clear, flap, change level; updates land and are applied; polls at random times; crash or restart between any two writes) check the §6 invariants. A shared fixture proves the Go and GPU implementations agree step for step. | `gpu-toolkit changesim` (torch port of `Step`) on the build host, run per change to `internal/changes`; summary in the PR. Parity: `changesim --emit-traces 2000` writes the fixture format, `internal/changes/cmd/changes-replay` replays it through the Go `Step`, and `testdata/gpu/` keeps 50 as a Go test. Result (issue #4): 1e7 timelines, 0 invariant breaks; 2,000 traces (32,000 applies), 0 mismatches |
-| Contract | Against a real TrueNAS SCALE 25.10 in a disposable KVM guest: the restricted privilege can call `alert.list`, `app.query` and `core.subscribe` and nothing else; field shapes; `{"$date"}` datetimes | local, before each TrueNAS-facing release |
+| Contract | Against a real TrueNAS SCALE 25.10 (a disposable VM): the restricted privilege can call `alert.list`, `app.query` and `core.subscribe` and nothing else; field shapes; `{"$date"}` datetimes. `test/contract/` (build tag `contract`, env `TRUENAS_CONTRACT_{URL,USER,KEY,FINGERPRINT}`, skips when unset); the identity is created by `tools/contract-setup`. Results: `docs/research/2026-12-12-restricted-privilege.md` | local, before each TrueNAS-facing release |
 | OAuth end-to-end | Full flow with a virtual authenticator: discovery → CIMD → passkey → consent → code → token → refresh rotation → reuse detection → revoke | `go test`, CI |
 | Container | Trivy (fail on HIGH/CRITICAL fixable), runs as non-root with a read-only root, no shell present | CI |
 
@@ -266,7 +266,7 @@ Any change on the NAS, the VPS or Cloudflare is proposed with its exact commands
 
 ## 11. Open items
 - **O1:** the exact `client_id` URL claude.ai sends for custom connectors, and whether it sends RFC 8707 `resource`. Capture on first connect, then pin.
-- **O2:** that a key on a user with only the custom privilege is limited to exactly those roles. Prove it in the KVM guest before creating the user on the real NAS.
+- **O2 (closed 2026-12-12, #8):** a key on a user with only the custom privilege (`ALERT_LIST_READ` + `APPS_READ`) is limited to exactly those roles. Proven on TrueNAS 25.10.8: `alert.list`, `app.query` and `core.subscribe("alert.list")` work; every other method tried returns `[EACCES] Not authorized`. See `docs/research/2026-12-12-restricted-privilege.md`.
 - **O3:** Cloudflare token permissions and Free-plan limits (inline IP set size, `starts_with`, rate-limit rule) for the WAF design. Verify against the API before applying.
 - **O4:** how the NAS restricts 8920 to the tunnel source (TrueNAS has no general host firewall UI). Options: bind to a specific address, or rely on the router; decide at deployment with the owner.
 - **O5:** later read-write tools. Each needs its own decision here, its own credential, and a confirmation design.
