@@ -78,7 +78,7 @@ The container is both the MCP resource server and its own minimal authorization 
   - **There is no absolute lifetime cap (D11).** A family stays alive while it is used.
   - **Reuse detection:** presenting a rotated-out refresh token revokes the whole family.
   - An invalid refresh returns `invalid_grant`.
-  - Grace: a rotated-out token presented again within 10 s of its rotation is not treated as reuse (a retry or duplicate request); it gets a further successor, and both successors stay valid. Later presentation is reuse.
+  - Grace: the full response to a refresh is kept in memory only (never persisted) for 10 s, keyed by the old token's hash and bound to its client_id, and zeroed on expiry. A duplicate presentation inside the window by the same client gets the identical tokens; no new records are created, and a cached entry is served at most 3 times. After the window, past the cap, or when the entry is missing (process restart), presenting the old token is reuse and revokes the family.
   - Revoking a family deletes it and all its access and refresh tokens. `/revoke` given either token type revokes the whole family (the token itself is the authority for a public client) and answers 200 for unknown tokens.
 - **Revocation (D12):**
   - `/sessions`, passkey-protected, lists active families (client origin, created, last used, last source IP) with **Revoke** and **Revoke all**.

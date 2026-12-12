@@ -24,6 +24,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/corytron/truenas-remote-mcp/internal/session"
@@ -63,8 +64,8 @@ type Config struct {
 	// /revoke (defaults 20/s, burst 100: Anthropic's egress is shared).
 	TokenRateLimit float64
 	TokenBurst     int
-	// RefreshGrace is how long a rotated-out refresh token may be presented
-	// again without being treated as reuse (default 10 s).
+	// RefreshGrace is how long the response to a refresh is replayed, in
+	// memory only, to a duplicate presentation of the same token (default 10 s).
 	RefreshGrace time.Duration
 	AccessTTL    time.Duration // default 15 min
 	CodeTTL      time.Duration // default 60 s
@@ -101,7 +102,30 @@ type Server struct {
 	cimd    *cimdResolver
 	limiter *RateLimiter
 	tokLim  *RateLimiter
+	refMu   sync.Mutex // serialises refresh grants (single owner, low volume)
+	grace   map[string]*graceEntry
 	log     *slog.Logger
+}
+
+// graceEntry is the in-memory replay of one refresh response. It is never
+// persisted; the plaintext is zeroed when it expires.
+type graceEntry struct {
+	clientID string
+	resp     tokenBytes
+	expires  time.Time
+	uses     int
+}
+
+type tokenBytes struct {
+	access, refresh, scope []byte
+	expiresIn              int
+}
+
+const graceMaxUses = 3
+
+func (e *graceEntry) zero() {
+	clear(e.resp.access)
+	clear(e.resp.refresh)
 }
 
 // DefaultScopes are advertised when Config.Scopes is empty.
@@ -148,7 +172,7 @@ func New(cfg Config) (*Server, error) {
 		cfg.Log = slog.Default()
 	}
 	cfg.CIMD.Now = cfg.Now
-	s := &Server{cfg: cfg, cimd: newCIMDResolver(cfg.CIMD), log: cfg.Log,
+	s := &Server{cfg: cfg, grace: map[string]*graceEntry{}, cimd: newCIMDResolver(cfg.CIMD), log: cfg.Log,
 		limiter: NewRateLimiter(cfg.RateLimit, cfg.Burst, cfg.TrustedProxyHeader, cfg.TrustedProxyCIDRs),
 		tokLim:  NewRateLimiter(cfg.TokenRateLimit, cfg.TokenBurst, cfg.TrustedProxyHeader, cfg.TrustedProxyCIDRs)}
 	s.limiter.now, s.tokLim.now = cfg.Now, cfg.Now
@@ -637,6 +661,21 @@ func (s *Server) grantRefresh(p map[string]string, ip string) (*tokenResponse, *
 		return nil, oerr("invalid_request", "refresh_token and client_id are required")
 	}
 	bad := oerr("invalid_grant", "refresh token is invalid")
+	s.refMu.Lock()
+	defer s.refMu.Unlock()
+	oldHash := hashToken(tok)
+	if g, ok := s.grace[oldHash]; ok {
+		if s.cfg.Now().Before(g.expires) && g.uses < graceMaxUses {
+			if p["client_id"] != g.clientID {
+				return nil, bad
+			}
+			g.uses++
+			return &tokenResponse{AccessToken: string(g.resp.access), TokenType: "Bearer",
+				ExpiresIn: g.resp.expiresIn, RefreshToken: string(g.resp.refresh), Scope: string(g.resp.scope)}, nil
+		}
+		g.zero()
+		delete(s.grace, oldHash) // expired or exhausted: falls through to reuse handling
+	}
 	old, ok, err := s.cfg.Store.GetRefresh(hashToken(tok))
 	if err != nil {
 		s.log.Error("oauth: get refresh", "err", err)
@@ -670,13 +709,25 @@ func (s *Server) grantRefresh(p map[string]string, ip string) (*tokenResponse, *
 		scope = strings.Join(req, " ")
 	}
 	acc, _, next, _, resp := s.mint(fam.ID, fam.ClientID, scope)
-	res, err := s.cfg.Store.RotateRefresh(hashToken(tok), next, acc, s.cfg.Now(), ip, s.cfg.RefreshGrace)
+	res, err := s.cfg.Store.RotateRefresh(hashToken(tok), next, acc, s.cfg.Now(), ip, 0)
 	if err != nil {
 		s.log.Error("oauth: rotate refresh", "err", err)
 		return nil, errInternal
 	}
 	switch res {
 	case RotateOK:
+		g := &graceEntry{clientID: fam.ClientID, expires: s.cfg.Now().Add(s.cfg.RefreshGrace),
+			resp: tokenBytes{access: []byte(resp.AccessToken), refresh: []byte(resp.RefreshToken),
+				scope: []byte(resp.Scope), expiresIn: resp.ExpiresIn}}
+		s.grace[oldHash] = g
+		time.AfterFunc(s.cfg.RefreshGrace, func() {
+			s.refMu.Lock()
+			defer s.refMu.Unlock()
+			g.zero()
+			if s.grace[oldHash] == g {
+				delete(s.grace, oldHash)
+			}
+		})
 		return &resp, nil
 	case RotateReuse:
 		s.log.Warn("oauth: refresh token reuse; family revoked", "family", fam.ID, "client", fam.ClientOrigin)

@@ -109,9 +109,9 @@ func endToEnd(t *testing.T, st Store) {
 		t.Fatalf("last used not updated: %+v", ss[0])
 	}
 
-	// A retry inside the grace window is not reuse; after it, reuse kills the family.
-	if status, out := e.refresh(rt); status != 200 || str(out, "refresh_token") == str(tok2, "refresh_token") {
-		t.Fatalf("grace retry: %d %v", status, out)
+	// A duplicate inside the window gets the identical response; after it, reuse kills the family.
+	if status, out := e.refresh(rt); status != 200 || str(out, "refresh_token") != str(tok2, "refresh_token") || str(out, "access_token") != str(tok2, "access_token") {
+		t.Fatalf("grace replay: %d %v", status, out)
 	}
 	e.advance(11 * time.Second)
 	// Reuse of the rotated-out token revokes the family, including the newest tokens.
@@ -464,32 +464,84 @@ func TestConcurrentCodeExchange(t *testing.T) {
 	}
 }
 
-// Parallel refreshes with one token are all within grace: none is treated as
-// reuse, and the family stays alive.
+// Parallel duplicate refreshes (one original plus up to 3 replays) all get the
+// identical tokens, and the family stays healthy with a single successor.
 func TestConcurrentRefresh(t *testing.T) {
 	for name, mk := range stores(t) {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t, mk())
 			_, tok := e.exchange(e.getCode(nil), nil)
 			var wg sync.WaitGroup
-			var ok atomic.Int32
-			for i := 0; i < 8; i++ {
+			var mu sync.Mutex
+			seen := map[string]int{}
+			for i := 0; i < 4; i++ {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
-					if s, _ := e.refresh(str(tok, "refresh_token")); s == 200 {
-						ok.Add(1)
+					if s, out := e.refresh(str(tok, "refresh_token")); s == 200 {
+						mu.Lock()
+						seen[str(out, "refresh_token")+"|"+str(out, "access_token")]++
+						mu.Unlock()
 					}
 				}()
 			}
 			wg.Wait()
-			if ok.Load() != 8 {
-				t.Fatalf("%d of 8 parallel refreshes succeeded", ok.Load())
+			if len(seen) != 1 {
+				t.Fatalf("want one identical response x4, got %v", seen)
 			}
-			if ss, _ := e.srv.ListSessions(context.Background()); len(ss) != 1 {
-				t.Fatalf("family lost: %d", len(ss))
+			for k := range seen {
+				rt := strings.Split(k, "|")[0]
+				if s, _ := e.refresh(rt); s != 200 {
+					t.Fatal("successor unusable")
+				}
+			}
+			// A fifth presentation of the old token exceeds the cap: reuse.
+			if s, out := e.refresh(str(tok, "refresh_token")); s != 400 || out["error"] != "invalid_grant" {
+				t.Fatalf("cap: %d %v", s, out)
+			}
+			if ss, _ := e.srv.ListSessions(context.Background()); len(ss) != 0 {
+				t.Fatal("family survived reuse")
 			}
 		})
+	}
+}
+
+func TestGraceEdgeCases(t *testing.T) {
+	e := newEnv(t, NewMemStore())
+	_, tok := e.exchange(e.getCode(nil), nil)
+	rt := str(tok, "refresh_token")
+	_, tok2 := e.refresh(rt)
+	// Different client_id inside the window is refused, family intact.
+	if s, out := e.token(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {rt}, "client_id": {"https://evil.example/c.json"}}); s != 400 || out["error"] != "invalid_grant" {
+		t.Fatalf("other client: %d %v", s, out)
+	}
+	if s, _ := e.refresh(str(tok2, "refresh_token")); s != 200 {
+		t.Fatal("family should be healthy")
+	}
+	// Cache miss (as after a restart) counts as reuse.
+	_, tok = e.exchange(e.getCode(nil), nil)
+	rt = str(tok, "refresh_token")
+	e.refresh(rt)
+	e.srv.refMu.Lock()
+	clear(e.srv.grace)
+	e.srv.refMu.Unlock()
+	if s, out := e.refresh(rt); s != 400 || out["error"] != "invalid_grant" {
+		t.Fatalf("cache miss: %d %v", s, out)
+	}
+	ss, _ := e.srv.ListSessions(context.Background())
+	if len(ss) != 1 { // only the first family (still healthy) remains
+		t.Fatalf("want 1 family left, got %d", len(ss))
+	}
+	// Replay after the window is reuse and revokes everything.
+	_, tok = e.exchange(e.getCode(nil), nil)
+	rt = str(tok, "refresh_token")
+	_, tok2 = e.refresh(rt)
+	e.advance(11 * time.Second)
+	if s, _ := e.refresh(rt); s != 400 {
+		t.Fatal("late replay accepted")
+	}
+	if _, err := e.srv.Verify(str(tok2, "access_token")); err == nil {
+		t.Fatal("successor survived reuse")
 	}
 }
 
