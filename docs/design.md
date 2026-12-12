@@ -180,7 +180,7 @@ Issue first → branch from `main` named with the issue number → PR with "Clos
 - Dependabot for Go modules, the base image and Actions.
 
 ### 9.3 Release
-- On a `vX.Y` tag (prereleases `vX.Y-beta.N`, never moved), with a codename per X.Y:
+- On a `vX.Y` tag (prereleases `vX.Y-beta.N`, never moved), with a codename per X.Y (`.github/codenames.json`; the release notes open with the name's meaning from `.github/codename-notes.json`):
   1. Build amd64 + arm64.
   2. Attach the SBOM and provenance.
   3. Sign with cosign keyless (GitHub OIDC).
