@@ -75,23 +75,23 @@ func TestLoginResyncAndChurn(t *testing.T) {
 	if got.Formatted == nil || *got.Formatted != "battery" {
 		t.Fatalf("formatted: %v", got.Formatted)
 	}
-	<-c.Events() // resync
+	nextEvent(t, c) // resync
 
 	a2 := s.AddAlert("AppUpdate", "INFO", "updates")
-	ev := <-c.Events()
+	ev := nextEvent(t, c)
 	if ev.Kind != truenas.EventAdded || ev.ID != a2 || ev.Alert == nil || ev.Alert.Klass != "AppUpdate" {
 		t.Fatalf("added: %+v", ev)
 	}
 	s.SetLevel(a2, "CRITICAL")
-	if ev = <-c.Events(); ev.Kind != truenas.EventChanged || ev.Alert.Level != "CRITICAL" {
+	if ev = nextEvent(t, c); ev.Kind != truenas.EventChanged || ev.Alert.Level != "CRITICAL" {
 		t.Fatalf("changed: %+v", ev)
 	}
 	s.Dismiss(a2)
-	if ev = <-c.Events(); ev.Kind != truenas.EventChanged || !ev.Alert.Dismissed {
+	if ev = nextEvent(t, c); ev.Kind != truenas.EventChanged || !ev.Alert.Dismissed {
 		t.Fatalf("dismissed: %+v", ev)
 	}
 	s.Clear(a2)
-	if ev = <-c.Events(); ev.Kind != truenas.EventRemoved || ev.ID != a2 {
+	if ev = nextEvent(t, c); ev.Kind != truenas.EventRemoved || ev.ID != a2 {
 		t.Fatalf("removed: %+v", ev)
 	}
 	if m := ids(c); len(m) != 1 || m[a1].ID == "" {
@@ -353,7 +353,7 @@ func TestEventsDuringInitialList(t *testing.T) {
 		s.Clear(gone) // removed before the list
 	})
 	c := start(t, s, nil)
-	if ev := <-c.Events(); ev.Kind != truenas.EventResync {
+	if ev := nextEvent(t, c); ev.Kind != truenas.EventResync {
 		t.Fatalf("first event %+v, want resync", ev)
 	}
 	as, gen, st := c.Snapshot()
@@ -376,5 +376,17 @@ func TestEventsDuringInitialList(t *testing.T) {
 	// Replayed events are folded into the resync, not emitted again.
 	if n := len(c.Events()); n != 0 {
 		t.Fatalf("%d stray events after the resync", n)
+	}
+}
+
+// nextEvent receives one event or fails after a bounded wait.
+func nextEvent(t *testing.T, c *truenas.Client) truenas.Event {
+	t.Helper()
+	select {
+	case ev := <-c.Events():
+		return ev
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for an event")
+		return truenas.Event{}
 	}
 }
