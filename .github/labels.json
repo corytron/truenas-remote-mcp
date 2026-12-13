@@ -7,5 +7,11 @@
   {"name": "infra", "color": "5319e7", "description": "Owner-approved change on the NAS, proxy or Cloudflare"},
   {"name": "testing", "color": "c5def5", "description": "Fake middleware, fuzzing, GPU Monte Carlo, contract tests"},
   {"name": "question", "color": "d876e3", "description": "A decision for the owner"},
-  {"name": "good first issue", "color": "7057ff", "description": "Small and self-contained"}
+  {"name": "good first issue", "color": "7057ff", "description": "Small and self-contained"},
+  {"name": "release", "color": "0e8a16", "description": "A release, its notes or its pipeline"},
+  {"name": "ci", "color": "ededed", "description": "Workflows, checks and tooling"},
+  {"name": "dependencies", "color": "0366d6", "description": "Dependency updates"},
+  {"name": "github_actions", "color": "000000", "description": "Pinned actions and workflow updates"},
+  {"name": "beta-feedback", "color": "fef2c0", "description": "Feedback from testing a prerelease"},
+  {"name": "docs", "color": "0075ca", "description": "Documentation changes"}
 ]

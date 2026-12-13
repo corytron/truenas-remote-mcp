@@ -1,0 +1,57 @@
+name: Bug report
+description: The server does something wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Before you paste anything, **replace your hostnames and
+        addresses with placeholders** (`mcp.example.com`, `192.0.2.10`) and **never
+        paste a TrueNAS API key, a token, a passkey or a cookie**. If you think you have
+        found a security problem, do not open an issue: see `SECURITY.md`.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did (a tool call, the sign-in, an install step) and what the server did. Steps to reproduce if you have them.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Server version
+      description: The image tag or digest you run (the Releases page lists them).
+      placeholder: "v1.0-beta.1"
+    validations:
+      required: true
+  - type: input
+    id: truenas
+    attributes:
+      label: TrueNAS SCALE version
+      placeholder: "25.10.8"
+    validations:
+      required: true
+  - type: input
+    id: client
+    attributes:
+      label: Client
+      description: What is connecting (claude.ai connector, a scheduled routine, Claude Code, another MCP client) and its version if you know it.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Server log
+      description: The relevant lines of the app's log, with hostnames and addresses replaced. No tokens or keys.
+      render: text
+  - type: checkboxes
+    id: private-data
+    attributes:
+      label: Private data
+      options:
+        - label: I replaced hostnames and addresses with placeholders and did not paste a key, token or passkey.
+          required: true

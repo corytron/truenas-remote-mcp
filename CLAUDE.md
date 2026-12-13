@@ -9,8 +9,10 @@ Remote MCP server for TrueNAS SCALE (Go, public, Apache-2.0). Run like the owner
 - **Infrastructure (NAS, VPS, Cloudflare):** read freely. Every change is proposed with exact commands and undo, and runs only after the owner's OK. Log it in `local/ops-log.md`. The Cloudflare token is `local/cloudflare.token` (never print it). SSH aliases: `truenas`, `vps-wg`.
 - **Security-sensitive code** (`internal/oauth`, `internal/passkey`, `internal/session`, the edge config): one reviewer per PR; fix blockers and majors; file the rest.
 - **GPU:** the change-tracker Monte Carlo goes through `~/projects/gpu-toolkit` (`gpu_toolkit.gpu.acquire`). The GPU port follows the Go tracker: change both in the same PR, and keep the shared fixture passing.
+- **A new Markdown doc:** decide whether visitors to the GitHub page would find it useful; if so link it from the README "Documents" line (a design note goes in `docs/README.md`).
+- **A PR that changes behaviour** (what the server does, or what its docs say) adds a line under `## Unreleased` in `CHANGELOG.md`, written for the people who run it, with the issue number. The release notes are generated from it (`tools/changelog`, design §9.3).
 
 ## Commands
-- `tools/check.sh` before every commit. It is what CI runs: private-data scan and gitleaks now, and the Go checks once code lands.
+- `tools/check.sh` before every commit. It is what CI runs, in named jobs ("Go checks", "Secrets and private data", "Workflow lint", "Image", and the aggregate "Checks"); `tools/check.sh go|secrets|workflows|changelog` runs one part.
 
 Layout (as code lands): `cmd/truenas-remote-mcp/`, `internal/{truenas,changes,mcp,oauth,passkey,session,config}/`, `test/fake/`, `sim/` (GPU), `deploy/` (templates with placeholders), `tools/`, `docs/`, `local/`.

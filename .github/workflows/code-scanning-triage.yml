@@ -1,0 +1,45 @@
+# Every merge to main is scanned again (CodeQL default setup and Scorecard) and what
+# the scan finds is addressed. This workflow keeps exactly one issue labelled
+# "security", "Code scanning: N open alert(s) on main", in step with the open
+# alerts of main (tools/code-scanning-issue.sh): created when alerts appear,
+# updated with one comment when the set changes, closed when none remain. It runs
+# after each push to main, daily and on request; a push is scanned a little later
+# than this runs, so the daily run catches what the push run missed. It never
+# dismisses an alert, never changes code, never edits a closed issue and never
+# opens a second one.
+name: Code scanning triage
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '41 7 * * *' # daily, 07:41 UTC (after Monday's 07:00 Scorecard run)
+  workflow_dispatch:
+
+permissions: {}
+
+# One triage at a time, so two runs never race on the issue.
+concurrency:
+  group: code-scanning-triage
+  cancel-in-progress: false
+
+jobs:
+  triage:
+    name: Keep the code scanning issue current
+    if: github.repository == 'corytron/truenas-remote-mcp'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read # check out the script
+      security-events: read # list the code scanning alerts
+      issues: write # open, update or close the one code scanning issue
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Update the code scanning issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tools/code-scanning-issue.sh

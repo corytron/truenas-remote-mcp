@@ -1,11 +1,24 @@
 version: 2
 updates:
+  # Actions: one grouped PR a week, labelled "dependencies" and merged by
+  # .github/workflows/dependabot-auto-merge.yml once the required checks pass.
+  # A release of an action is proposed only 7 days after it was published: the
+  # pins merge without a human look and the Release workflow runs the same
+  # actions, so a compromised release gets a week to be noticed first. Security
+  # updates are never delayed by a cooldown.
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    labels: [dependencies, github_actions]
+    groups:
+      github-actions:
+        patterns: ["*"]
   - package-ecosystem: gomod
     directory: /
     schedule: { interval: weekly }
+    labels: [dependencies]
   - package-ecosystem: docker
     directory: /
     schedule: { interval: weekly }
+    labels: [dependencies]

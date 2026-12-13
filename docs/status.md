@@ -1,8 +1,15 @@
 # Status
 
-_Last updated 2026-12-12._
+The single page that says what is true now. Notes under "Done before the repository existed" are the record as written.
 
-**Stage:** design contract approved 2026-12-12 ([design.md](design.md)). Building starts with #3. Nothing deployed.
+## Now (2026-12-13)
+- **Released:** `v1.0-beta.1` (prerelease, codename Elliot): the TrueNAS client, change tracker, OAuth and passkey front door, MCP tools and the signed container image are built and merged; the restricted TrueNAS role is proved on a real 25.10. What changed: [CHANGELOG.md](../CHANGELOG.md).
+- **Repository hygiene (#29):** changelog, contributing, security and conduct pages, issue forms, named CI jobs with an aggregate `Checks`, label sync, code scanning triage, Scorecard, release notes written from the changelog.
+- **Not done:** the install guide without a shell (#27), the README rewrite, and the owner-approved deployment (NAS app, proxy and Authenticated Origin Pulls, Cloudflare rules) and connecting the client (#9, #10, #11).
+
+_Last updated 2026-12-13._
+
+**Stage:** design contract approved 2026-12-12 ([design.md](design.md)); built, first prerelease out, nothing deployed yet.
 
 ## Done before the repository existed
 - Research: [research/2026-12-12-api-auth-edge.md](research/2026-12-12-api-auth-edge.md), with key facts confirmed read-only on a live TrueNAS 25.10.8.
