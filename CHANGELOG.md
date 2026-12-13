@@ -9,6 +9,10 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ## Unreleased
 
+## 1.0 beta 2 (2026-12-13)
+
+The install can now be done entirely in the TrueNAS web interface, following the new install guide.
+
 ### Added
 - An install guide, `docs/install.md`: the whole install in the TrueNAS web
   interface, without a shell, from the read-only user to connecting Claude,
@@ -19,6 +23,9 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 - The claude.ai connector can now connect (any claude.ai client_id is accepted, with its callback pinned), and generated key files no longer stop the app from starting on TrueNAS datasets with inherited ACL permissions (#35).
 
 ### Changed
+- Installing no longer needs a shell: the app creates its own internal keys,
+  accepts the TrueNAS API key as a setting, runs as TrueNAS's `apps` user, and
+  shows the NAS certificate fingerprint in its log for you to check (#27).
 - The repository now has a changelog, contributing and security pages, issue
   forms, and a CI split into named jobs; release notes are written from this
   file (#29).
