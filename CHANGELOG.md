@@ -9,6 +9,12 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ## Unreleased
 
+### Security
+- The sign-in pages' rate limiter can no longer be reset by an attacker with
+  many addresses: when it is full it forgets only addresses that have fully
+  recovered, and new addresses share one bucket meanwhile. A full limiter also
+  no longer costs CPU on every new address (#45).
+
 ### Changed
 - The install guide's passkey part is rewritten after the tester run. It explains the
   difference between the one-time setup code (typed into the server's page) and the
