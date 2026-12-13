@@ -3,6 +3,8 @@ package config
 import (
 	"errors"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -37,7 +39,7 @@ var stat600 = statMode(0o600)
 func base() map[string]string {
 	return map[string]string{
 		EnvPublicURL: "https://mcp.example.net/", EnvNASURL: "wss://192.0.2.8/api/current",
-		EnvNASFingerprint: "aa:bb", EnvNASKeyFile: "/k/api", EnvCursorKeyFile: "/k/cursor", EnvSessionKeyFile: "/k/session",
+		EnvNASFingerprint: strings.Repeat("ab", 32), EnvNASKeyFile: "/k/api", EnvCursorKeyFile: "/k/cursor", EnvSessionKeyFile: "/k/session",
 	}
 }
 
@@ -65,7 +67,8 @@ func TestLoadErrors(t *testing.T) {
 		"http public url":    func(m map[string]string) { m[EnvPublicURL] = "http://mcp.example.net" },
 		"path in public url": func(m map[string]string) { m[EnvPublicURL] = "https://mcp.example.net/x" },
 		"ws not wss":         func(m map[string]string) { m[EnvNASURL] = "ws://192.0.2.8/api/current" },
-		"no fingerprint":     func(m map[string]string) { delete(m, EnvNASFingerprint) },
+		"bad fingerprint":    func(m map[string]string) { m[EnvNASFingerprint] = "aa:bb" },
+		"no api key":         func(m map[string]string) { delete(m, EnvNASKeyFile) },
 		"missing key file":   func(m map[string]string) { m[EnvNASKeyFile] = "/nope" },
 		"short cursor key":   func(m map[string]string) { m[EnvCursorKeyFile] = "/k/short" },
 		"header w/o cidrs":   func(m map[string]string) { m[EnvProxyHeader] = "X-Forwarded-For" },
@@ -131,5 +134,96 @@ func TestKeyTrimsOneNewlineOnly(t *testing.T) {
 	c, err := Load(nil, env(base()), files(f), stat600) // files() appends one "\n"
 	if err != nil || c.NASAPIKey != " 1-key " {
 		t.Fatalf("%q %v", c.NASAPIKey, err)
+	}
+}
+
+// withData returns an env with no key files and the data dir set.
+func withData(t *testing.T) (map[string]string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	m := base()
+	delete(m, EnvCursorKeyFile)
+	delete(m, EnvSessionKeyFile)
+	m[EnvDataDir] = dir
+	return m, dir
+}
+
+func TestInternalKeysGeneratedThenReused(t *testing.T) {
+	m, dir := withData(t)
+	c1, err := Load(nil, env(m), files(secrets), stat600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c1.CursorKey) != 32 || len(c1.SessionKey) != 48 {
+		t.Fatalf("sizes %d %d", len(c1.CursorKey), len(c1.SessionKey))
+	}
+	for _, n := range []string{"cursor_key", "session_key"} {
+		fi, err := os.Stat(filepath.Join(dir, n))
+		if err != nil || fi.Mode().Perm() != 0o600 {
+			t.Fatalf("%s: %v %v", n, fi, err)
+		}
+	}
+	if es, _ := filepath.Glob(filepath.Join(dir, ".*.tmp*")); len(es) != 0 {
+		t.Fatalf("temp files left: %v", es)
+	}
+	c2, err := Load(nil, env(m), files(secrets), stat600)
+	if err != nil || string(c2.CursorKey) != string(c1.CursorKey) || string(c2.SessionKey) != string(c1.SessionKey) {
+		t.Fatalf("second run did not reuse: %v", err)
+	}
+}
+
+func TestInternalKeyBadFileRefused(t *testing.T) {
+	m, dir := withData(t)
+	p := filepath.Join(dir, "cursor_key")
+	if err := os.WriteFile(p, []byte(strings.Repeat("k", 32)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(nil, env(m), files(secrets), stat600); err == nil || !strings.Contains(err.Error(), "accessible") {
+		t.Fatalf("group/world-readable accepted: %v", err)
+	}
+	os.Chmod(p, 0o600)
+	os.WriteFile(p, []byte("short"), 0o600)
+	if _, err := Load(nil, env(m), files(secrets), stat600); err == nil || !strings.Contains(err.Error(), "shorter") {
+		t.Fatalf("short key accepted: %v", err)
+	}
+}
+
+func TestExplicitKeyFileWins(t *testing.T) {
+	m, dir := withData(t)
+	m[EnvCursorKeyFile] = "/k/cursor"
+	m[EnvSessionKeyFile] = "/k/session"
+	c, err := Load(nil, env(m), files(secrets), stat600)
+	if err != nil || string(c.CursorKey) != secrets["/k/cursor"] {
+		t.Fatalf("%v", err)
+	}
+	if es, _ := os.ReadDir(dir); len(es) != 0 {
+		t.Fatalf("generated keys despite explicit files: %v", es)
+	}
+}
+
+func TestNASKeyPrecedenceAndEnvCleared(t *testing.T) {
+	m := base()
+	delete(m, EnvNASKeyFile)
+	m[EnvNASKey] = "env-key"
+	t.Setenv(EnvNASKey, "env-key")
+	c, err := Load(nil, env(m), files(secrets), stat600)
+	if err != nil || c.NASAPIKey != "env-key" || len(c.Warnings) != 0 {
+		t.Fatalf("env only: %q %v %v", c.NASAPIKey, c.Warnings, err)
+	}
+	if _, ok := os.LookupEnv(EnvNASKey); ok {
+		t.Error("API key still in the process environment")
+	}
+	m[EnvNASKeyFile] = "/k/api"
+	c, err = Load(nil, env(m), files(secrets), stat600)
+	if err != nil || c.NASAPIKey != "1-key" || len(c.Warnings) != 1 || strings.Contains(c.Warnings[0], "env-key") {
+		t.Fatalf("both: %q %v %v", c.NASAPIKey, c.Warnings, err)
+	}
+}
+
+func TestEmptyFingerprintAllowed(t *testing.T) {
+	m := base()
+	delete(m, EnvNASFingerprint)
+	if _, err := Load(nil, env(m), files(secrets), stat600); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -1,6 +1,7 @@
 // Package config reads the server's settings from environment variables and
-// flags (design §7). Secrets come from files, never from the environment or
-// flags. There are no defaults that name a real host, address or credential.
+// flags (design §7). Secrets come from files; the one exception is the NAS
+// API key, which may also be an environment value (D25). The internal keys
+// are generated into the data directory when no file is configured. There are no defaults that name a real host, address or credential.
 package config
 
 import (
@@ -15,6 +16,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/corytron/truenas-remote-mcp/internal/truenas"
 )
 
 // Environment variable names.
@@ -23,11 +26,12 @@ const (
 	EnvPublicURL      = "TRUENAS_MCP_PUBLIC_URL"           // required: https origin, e.g. https://mcp.example.net
 	EnvNASURL         = "TRUENAS_MCP_NAS_URL"              // required: wss://<nas>/api/current
 	EnvNASUser        = "TRUENAS_MCP_NAS_USER"             // default mcp-reader (design §4)
-	EnvNASKeyFile     = "TRUENAS_MCP_NAS_API_KEY_FILE"     // required: file holding the API key
-	EnvNASFingerprint = "TRUENAS_MCP_NAS_FINGERPRINT"      // required: SHA-256 of the NAS certificate
+	EnvNASKeyFile     = "TRUENAS_MCP_NAS_API_KEY_FILE"     // file holding the API key (or use TRUENAS_MCP_NAS_API_KEY)
+	EnvNASKey         = "TRUENAS_MCP_NAS_API_KEY"          // alternative to the file; the file wins; cleared from the environment after reading
+	EnvNASFingerprint = "TRUENAS_MCP_NAS_FINGERPRINT"      // optional: SHA-256 of the NAS certificate; empty = show it in the log, do not connect
 	EnvDataDir        = "TRUENAS_MCP_DATA_DIR"             // default /data
-	EnvCursorKeyFile  = "TRUENAS_MCP_CURSOR_KEY_FILE"      // required: file, >= 16 bytes
-	EnvSessionKeyFile = "TRUENAS_MCP_SESSION_KEY_FILE"     // required: file, >= 32 bytes
+	EnvCursorKeyFile  = "TRUENAS_MCP_CURSOR_KEY_FILE"      // optional: file, >= 16 bytes; default <data>/cursor_key, generated
+	EnvSessionKeyFile = "TRUENAS_MCP_SESSION_KEY_FILE"     // optional: file, >= 32 bytes; default <data>/session_key, generated
 	EnvClients        = "TRUENAS_MCP_CLIENT_IDS"           // optional: extra CIMD client_id URLs, comma separated
 	EnvProxyHeader    = "TRUENAS_MCP_TRUSTED_PROXY_HEADER" // optional, e.g. X-Forwarded-For
 	EnvProxyCIDRs     = "TRUENAS_MCP_TRUSTED_PROXY_CIDRS"  // required with the header, comma separated
@@ -123,9 +127,22 @@ func Load(args []string, getenv func(string) string, readFile func(string) ([]by
 	if c.NASURL != "" && !strings.HasPrefix(c.NASURL, "wss://") {
 		errs = append(errs, fmt.Errorf("%s must start with wss://", EnvNASURL))
 	}
-	req(EnvNASFingerprint, c.NASFingerprint)
-	secret := func(env string, min int) []byte {
+	if c.NASFingerprint != "" {
+		if _, err := truenas.ParseFingerprint(c.NASFingerprint); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", EnvNASFingerprint, err))
+		}
+	}
+	// secret reads a secret file. With no path configured it generates (or
+	// reuses) <data>/<genName> when genName is set, else the value is required.
+	secret := func(env string, min int, genName string, genSize int) []byte {
 		p := getenv(env)
+		if p == "" && genName != "" {
+			b, err := LoadOrCreateKey(c.DataDir, genName, genSize, min)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s unset, internal key: %w", env, err))
+			}
+			return b
+		}
 		if p == "" {
 			errs = append(errs, fmt.Errorf("%s is required", env))
 			return nil
@@ -154,9 +171,26 @@ func Load(args []string, getenv func(string) string, readFile func(string) ([]by
 		}
 		return b
 	}
-	c.NASAPIKey = string(secret(EnvNASKeyFile, 1))
-	c.CursorKey = secret(EnvCursorKeyFile, 16)
-	c.SessionKey = secret(EnvSessionKeyFile, 32)
+	// The API key: the file wins over the environment value. The value is
+	// removed from the process environment once read, so children and
+	// /proc/self/environ readers do not see it. It is never logged.
+	envKey := getenv(EnvNASKey)
+	if envKey != "" {
+		os.Unsetenv(EnvNASKey)
+	}
+	switch {
+	case getenv(EnvNASKeyFile) != "":
+		if envKey != "" {
+			c.Warnings = append(c.Warnings, EnvNASKey+" and "+EnvNASKeyFile+" are both set; using the file")
+		}
+		c.NASAPIKey = string(secret(EnvNASKeyFile, 1, "", 0))
+	case envKey != "":
+		c.NASAPIKey = envKey
+	default:
+		errs = append(errs, fmt.Errorf("%s or %s is required", EnvNASKey, EnvNASKeyFile))
+	}
+	c.CursorKey = secret(EnvCursorKeyFile, 16, "cursor_key", 32)
+	c.SessionKey = secret(EnvSessionKeyFile, 32, "session_key", 48)
 	for _, s := range strings.Split(getenv(EnvClients), ",") {
 		if s = strings.TrimSpace(s); s != "" {
 			c.ExtraClients = append(c.ExtraClients, s)

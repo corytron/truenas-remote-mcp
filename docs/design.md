@@ -107,6 +107,9 @@ The container is both the MCP resource server and its own minimal authorization 
   - A custom privilege with **only** `ALERT_LIST_READ` + `APPS_READ` (verified as accepted roles on 25.10.8 via `core.get_methods`).
   - The API key has `expires_at` = 2 years (D6). The server reports "API key expires in N days" through the change feed from 30 days before expiry.
 - **TLS:** verify the NAS certificate by pinning its fingerprint (config), not by skipping verification.
+  - **Fingerprint bootstrap (D25):** with `NAS_FINGERPRINT` empty the server still starts (OAuth and `/healthz` work) but the client never opens a session and never sends credentials.
+    - It does one TLS handshake that only reads the peer certificate (verification is skipped for that read alone, because nothing is sent and the result is not trusted) and logs at WARN `NAS certificate SHA-256 is AB:CD:… — verify it, then set TRUENAS_MCP_NAS_FINGERPRINT`, with the certificate `subject` and `expires`.
+    - The read repeats every 5 min while unset. Tools report `reachable: false` (the status reason is the missing fingerprint). The value is never trusted or stored automatically; the owner copies it from **Apps > Logs** after checking it.
 - **Alerts:** `core.subscribe("alert.list")` gives `collection_update` ADDED/CHANGED/REMOVED events. On every (re)connect: a full `alert.list` resync.
 - **Apps:** `app.query` (it has no event stream).
   - TrueNAS itself checks catalog and image updates once a day (`docker.state.periodic_check`, 86400 s).
@@ -190,17 +193,20 @@ Official MCP Go SDK (`modelcontextprotocol/go-sdk`, pinned v1.9.x), streamable H
   - `Dockerfile`: multi-stage, both bases pinned by digest (Dependabot bumps them), built with the Go toolchain the image tag provides (`GOTOOLCHAIN=local`, so the tag must match `go.mod`'s toolchain line). Build args `VERSION`, `COMMIT`, `DATE` are stamped with `-ldflags -X main.{version,commit,date}` and set as OCI labels. Runtime stage holds only the binary and the base's CA certs; `USER 65532:65532`. The build context excludes `local/`, `.claude/`, `build/`, `.git/`, docs and tests. Size about 7 MB.
   - Templates are in `deploy/` (`compose.yaml`, `.env.example`, `README.md` with the deploy and upgrade steps). The compose file binds host 8920 to `<bind-addr>` (the NAS address the tunnel reaches), never `0.0.0.0`.
 - **Runtime (TrueNAS custom app, compose):**
-  - Read-only root filesystem, `cap_drop: [ALL]`, `no-new-privileges`, default seccomp, uid/gid 65532.
+  - Read-only root filesystem, `cap_drop: [ALL]`, `no-new-privileges`, default seccomp, uid/gid 65532 in the image; the compose template runs as the TrueNAS `apps` user (`568:568`) so the built-in Apps dataset preset gives the right permissions (D25). Nothing assumes a uid: the process checks and creates files as itself, so any uid works.
   - Limits: pids 100, memory 128 MiB, CPU 0.5.
   - One writable volume (`/data`, a dataset on the apps pool) and a tmpfs `/tmp`.
   - Its own bridge network.
   - Host port 8920 → 8080. The NAS firewall/binding allows only the tunnel source (verified during deployment, O4).
-- **Config and secrets:** environment variables plus files mounted read-only (TrueNAS API key, bootstrap code, cursor HMAC key). Nothing is baked into the image.
-  - Variables (`internal/config`; all `TRUENAS_MCP_`-prefixed): `PUBLIC_URL` (https origin, the issuer; the MCP URL is that plus `/mcp`), `NAS_URL` (`wss://…/api/current`), `NAS_FINGERPRINT`, `NAS_USER` (default `mcp-reader`), `NAS_API_KEY_FILE`, `CURSOR_KEY_FILE` (≥ 16 bytes), `SESSION_KEY_FILE` (≥ 32 bytes), `DATA_DIR` (default `/data`), `LISTEN` (default `:8080`), `CLIENT_IDS` (extra CIMD client_id URLs), `TRUSTED_PROXY_HEADER` + `TRUSTED_PROXY_CIDRS`, `POLL_INTERVAL` (tracker, default 1m), `LOG_LEVEL`. Secrets are only ever read from files. Nothing has a default that names a real host, address or credential; required ones fail the start.
+- **Config and secrets:** environment variables, plus optional files for secrets. Nothing is baked into the image. The install needs no shell (D25): the internal keys are generated and the NAS API key can be an environment value.
+  - Variables (`internal/config`; all `TRUENAS_MCP_`-prefixed): `PUBLIC_URL` (https origin, the issuer; the MCP URL is that plus `/mcp`), `NAS_URL` (`wss://…/api/current`), `NAS_FINGERPRINT` (optional; empty = show the certificate fingerprint in the log, do not connect, §4), `NAS_USER` (default `mcp-reader`), `NAS_API_KEY` or `NAS_API_KEY_FILE` (one is required; the file wins and a warning is logged if both are set), `CURSOR_KEY_FILE` (optional, ≥ 16 bytes), `SESSION_KEY_FILE` (optional, ≥ 32 bytes), `DATA_DIR` (default `/data`), `LISTEN` (default `:8080`), `CLIENT_IDS` (extra CIMD client_id URLs), `TRUSTED_PROXY_HEADER` + `TRUSTED_PROXY_CIDRS`, `POLL_INTERVAL` (tracker, default 1m), `LOG_LEVEL`. 
+  - **Secrets (D25):** the API key may be an env value (TrueNAS keeps app env in the app config, visible to admins only). It is never logged and is removed from the process environment (`os.Unsetenv`) right after it is read.
+  - **Internal keys (D25):** with `CURSOR_KEY_FILE` / `SESSION_KEY_FILE` unset the server loads or creates `<data>/cursor_key` (32 bytes) and `<data>/session_key` (48 bytes): crypto/rand, mode 0600, written to a temp file and hard-linked into place so two starts cannot race. An existing one that is group- or world-accessible, not a regular file, or too short is refused. Deleting a key invalidates what it signed (cursors, sessions). Explicit `*_FILE` settings win. Other secret files must be regular, not group- or world-writable; a world-readable one logs a warning.
+  - Nothing has a default that names a real host, address or credential; required ones fail the start.
   - Flags: `--listen`, `--dev-insecure-owner` (development: signs every caller in as the owner; accepted only when the listen address is an explicit loopback IP; without it the process refuses to start until the passkey authenticator, #5, is wired). Subcommand `healthcheck` GETs `/healthz` on loopback.
   - One `http.Server` carries `/mcp`, the OAuth endpoints and `/healthz` (liveness only, body `{"status":"ok"}` with no NAS state: a NAS outage never restarts the container). Logs are slog JSON on stderr.
   - Shutdown has one ~10 s budget for draining requests and stopping background tasks; set `stop_grace_period: 15s` in the compose file so Docker's SIGKILL does not land first.
-  - Secret files must be regular files and not group- or world-writable (else the start fails); a world-readable one logs a warning with its path. Only one trailing newline is trimmed from a key file. The healthcheck dials the listen host when it is a loopback IP, else 127.0.0.1.
+  - Only one trailing newline is trimmed from a key file. The healthcheck dials the listen host when it is a loopback IP, else 127.0.0.1.
 - **Image source (D15):** TrueNAS pulls `ghcr.io/corytron/truenas-remote-mcp` pinned to version **and** digest. The cosign signature is verified before every upgrade. No local registry.
 - **Edge:**
   - Caddy site block: AOP client cert required, security headers, request body cap, `X-Forwarded-For` set only from the Cloudflare connecting IP.
@@ -271,6 +277,7 @@ Any change on the NAS, the VPS or Cloudflare is proposed with its exact commands
 | D22 | MCP tool output shapes, error codes, link-down behaviour and the env/flag names are fixed in §5 and §7 (#6) | 2026-12-12 |
 | D23 | First passkey enrolled with a one-time setup code written once to stderr (15 min, hashed, per-IP rate-limited); further passkeys need a signed-in session plus a fresh assertion; passkeys listed, removable, resettable by CLI; owner sessions are a server-side set; login CSRF closed by a pre-auth cookie bound to the challenge | 2026-12-12 |
 | D24 | Image bases pinned by digest; CI scans in a separate "Image" job; release scans before it pushes; `latest` only for stable tags; GHCR package made public by the owner (§7, §9.3) | 2026-12-12 |
+| D25 | UI-only install: generated internal keys, env API key accepted, apps uid, fingerprint shown not trusted (owner, 2026-12-13; #27) | 2026-12-13 |
 
 ## 11. Open items
 - **O1:** the exact `client_id` URL claude.ai sends for custom connectors, and whether it sends RFC 8707 `resource`. Capture on first connect, then pin.
