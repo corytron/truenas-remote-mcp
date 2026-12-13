@@ -26,7 +26,9 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"net"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -84,8 +86,12 @@ type Config struct {
 	Username string
 	APIKey   string
 	// Fingerprint is the SHA-256 of the NAS certificate (DER), hex, colons
-	// optional. Required: verification is never skipped.
+	// optional. When empty the client never connects and never sends
+	// credentials: it only reads and logs the certificate fingerprint (design
+	// §4, D25) every ProbeInterval, for the owner to verify and configure.
 	Fingerprint string
+	// ProbeInterval is the retry period of that read. Default 5 min.
+	ProbeInterval time.Duration
 
 	Logger *slog.Logger
 
@@ -165,9 +171,12 @@ func New(cfg Config) (*Client, error) {
 	if cfg.Username == "" || cfg.APIKey == "" {
 		return nil, errors.New("truenas: username and api key are required")
 	}
-	pin, err := ParseFingerprint(cfg.Fingerprint)
-	if err != nil {
-		return nil, err
+	var pin []byte // nil: probe-only mode
+	if strings.TrimSpace(cfg.Fingerprint) != "" {
+		var err error
+		if pin, err = ParseFingerprint(cfg.Fingerprint); err != nil {
+			return nil, err
+		}
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.New(slog.DiscardHandler)
@@ -182,6 +191,7 @@ func New(cfg Config) (*Client, error) {
 	def(&cfg.StableAfter, 30*time.Second)
 	def(&cfg.RequestTimeout, 30*time.Second)
 	def(&cfg.PingInterval, 30*time.Second)
+	def(&cfg.ProbeInterval, 5*time.Minute)
 	if cfg.MaxFrameBytes <= 0 {
 		cfg.MaxFrameBytes = 8 << 20
 	}
@@ -262,6 +272,9 @@ func (c *Client) Apps(ctx context.Context) ([]App, error) {
 // Run connects and keeps the mirror current until ctx ends, reconnecting with
 // jittered exponential backoff. It always returns ctx.Err().
 func (c *Client) Run(ctx context.Context) error {
+	if c.pin == nil {
+		return c.probeLoop(ctx)
+	}
 	delay := c.cfg.BackoffInitial
 	for {
 		c.mu.Lock()
@@ -632,4 +645,70 @@ func (c *Client) handleUpdate(params json.RawMessage) error {
 	c.mu.Unlock()
 	c.emit(ev)
 	return nil
+}
+
+// errNoFingerprint is the reason reported while no pin is configured.
+const errNoFingerprint = "NAS certificate fingerprint is not configured (TRUENAS_MCP_NAS_FINGERPRINT)"
+
+// probeLoop is Run without a pin: it never logs in. It reads the NAS
+// certificate, logs its fingerprint at WARN, and retries every ProbeInterval.
+// It never trusts or stores what it reads.
+func (c *Client) probeLoop(ctx context.Context) error {
+	c.mu.Lock()
+	c.status.LastError = errNoFingerprint
+	c.mu.Unlock()
+	for {
+		c.mu.Lock()
+		c.status.Attempts++
+		c.mu.Unlock()
+		c.probeOnce(ctx)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(c.cfg.ProbeInterval):
+		}
+	}
+}
+
+// probeOnce does one TLS handshake and logs the peer certificate. No
+// application data is sent: the handshake is closed right after it.
+func (c *Client) probeOnce(ctx context.Context) {
+	u, err := url.Parse(c.cfg.URL)
+	if err != nil || u.Hostname() == "" {
+		c.log.Warn("NAS certificate read failed", "err", "bad NAS URL")
+		return
+	}
+	port := u.Port()
+	if port == "" {
+		port = "443"
+	}
+	dctx, cancel := context.WithTimeout(ctx, c.cfg.RequestTimeout)
+	defer cancel()
+	d := tls.Dialer{Config: &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		ServerName: u.Hostname(),
+		// Skipping verification is safe ONLY here: the connection carries no
+		// credentials or requests, and the certificate it yields is shown to
+		// the owner to check, never trusted or stored (design §4, D25).
+		InsecureSkipVerify: true, //nolint:gosec
+	}}
+	nc, err := d.DialContext(dctx, "tcp", net.JoinHostPort(u.Hostname(), port))
+	if err != nil {
+		c.log.Warn("NAS certificate read failed", "err", err)
+		return
+	}
+	defer nc.Close()
+	certs := nc.(*tls.Conn).ConnectionState().PeerCertificates
+	if len(certs) == 0 {
+		c.log.Warn("NAS certificate read failed", "err", "no server certificate")
+		return
+	}
+	sum := sha256.Sum256(certs[0].Raw)
+	hexs := strings.ToUpper(hex.EncodeToString(sum[:]))
+	parts := make([]string, 0, len(sum))
+	for i := 0; i < len(hexs); i += 2 {
+		parts = append(parts, hexs[i:i+2])
+	}
+	c.log.Warn("NAS certificate SHA-256 is "+strings.Join(parts, ":")+" — verify it, then set TRUENAS_MCP_NAS_FINGERPRINT",
+		"subject", certs[0].Subject.String(), "expires", certs[0].NotAfter.UTC().Format(time.RFC3339))
 }

@@ -1,10 +1,13 @@
 # TrueNAS Custom App (docker compose). Placeholders only; see deploy/README.md and docs/design.md §7.
+# UI-only install (D25): no secret files. The internal keys are generated in /data.
 name: truenas-remote-mcp
 services:
   mcp:
     # Pin version AND digest (D15). Verify the cosign signature first (README step 2).
     image: ghcr.io/corytron/truenas-remote-mcp:${TRUENAS_MCP_VERSION}@${TRUENAS_MCP_DIGEST}
-    user: "65532:65532"
+    # TrueNAS "apps" user, so the built-in Apps dataset preset has the right owner.
+    # Plain docker can keep the image default 65532:65532; any uid works.
+    user: "568:568"
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
@@ -22,25 +25,17 @@ services:
     environment:
       TRUENAS_MCP_PUBLIC_URL: ${TRUENAS_MCP_PUBLIC_URL}
       TRUENAS_MCP_NAS_URL: ${TRUENAS_MCP_NAS_URL}
-      TRUENAS_MCP_NAS_FINGERPRINT: ${TRUENAS_MCP_NAS_FINGERPRINT}
+      # Leave empty on the first start: the log (Apps > Logs) shows the NAS certificate
+      # SHA-256. Check it, then set it here. It is never trusted automatically.
+      TRUENAS_MCP_NAS_FINGERPRINT: ${TRUENAS_MCP_NAS_FINGERPRINT:-}
       TRUENAS_MCP_NAS_USER: ${TRUENAS_MCP_NAS_USER:-mcp-reader}
-      TRUENAS_MCP_NAS_API_KEY_FILE: /run/secrets/nas_api_key
-      TRUENAS_MCP_CURSOR_KEY_FILE: /run/secrets/cursor_key
-      TRUENAS_MCP_SESSION_KEY_FILE: /run/secrets/session_key
+      TRUENAS_MCP_NAS_API_KEY: ${TRUENAS_MCP_NAS_API_KEY}
       TRUENAS_MCP_TRUSTED_PROXY_HEADER: ${TRUENAS_MCP_TRUSTED_PROXY_HEADER}
       TRUENAS_MCP_TRUSTED_PROXY_CIDRS: ${TRUENAS_MCP_TRUSTED_PROXY_CIDRS}
       TRUENAS_MCP_LOG_LEVEL: ${TRUENAS_MCP_LOG_LEVEL:-info}
-    secrets: [nas_api_key, cursor_key, session_key]
     volumes:
       - ${TRUENAS_MCP_DATA_PATH}:/data
     networks: [mcp]
-secrets:
-  nas_api_key:
-    file: ${TRUENAS_MCP_SECRETS_DIR}/nas_api_key
-  cursor_key:
-    file: ${TRUENAS_MCP_SECRETS_DIR}/cursor_key
-  session_key:
-    file: ${TRUENAS_MCP_SECRETS_DIR}/session_key
 networks:
   mcp:
     driver: bridge

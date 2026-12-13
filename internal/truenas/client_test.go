@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -177,10 +179,9 @@ func TestNewValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, mod := range map[string]func(*truenas.Config){
-		"plain ws":       func(c *truenas.Config) { c.URL = "ws://192.0.2.8/api/current" },
-		"no fingerprint": func(c *truenas.Config) { c.Fingerprint = "" },
-		"short pin":      func(c *truenas.Config) { c.Fingerprint = "abcd" },
-		"no key":         func(c *truenas.Config) { c.APIKey = "" },
+		"plain ws":  func(c *truenas.Config) { c.URL = "ws://192.0.2.8/api/current" },
+		"short pin": func(c *truenas.Config) { c.Fingerprint = "abcd" },
+		"no key":    func(c *truenas.Config) { c.APIKey = "" },
 	} {
 		cfg := ok
 		mod(&cfg)
@@ -388,5 +389,46 @@ func nextEvent(t *testing.T, c *truenas.Client) truenas.Event {
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for an event")
 		return truenas.Event{}
+	}
+}
+
+type syncBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuf) Write(p []byte) (int, error) { s.mu.Lock(); defer s.mu.Unlock(); return s.b.Write(p) }
+func (s *syncBuf) String() string              { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
+
+// Empty fingerprint: the client logs the certificate fingerprint at WARN,
+// retries, and never opens a WebSocket or sends credentials.
+func TestEmptyFingerprintShowsCertAndNeverAuthenticates(t *testing.T) {
+	s := fake.New(fake.Options{})
+	defer s.Close()
+	var buf syncBuf
+	c := start(t, s, func(cfg *truenas.Config) {
+		cfg.Fingerprint = ""
+		cfg.ProbeInterval = 30 * time.Millisecond
+		cfg.Logger = slog.New(slog.NewJSONHandler(&buf, nil))
+	})
+	raw := strings.ToUpper(strings.ReplaceAll(s.Fingerprint(), ":", ""))
+	var p []string
+	for i := 0; i < len(raw); i += 2 {
+		p = append(p, raw[i:i+2])
+	}
+	want := strings.Join(p, ":")
+	eventually(t, "fingerprint log", func() bool { return strings.Count(buf.String(), "NAS certificate SHA-256 is "+want) >= 2 })
+	out := buf.String()
+	if !strings.Contains(out, `"level":"WARN"`) || !strings.Contains(out, "TRUENAS_MCP_NAS_FINGERPRINT") || !strings.Contains(out, `"subject"`) || !strings.Contains(out, `"expires"`) {
+		t.Errorf("log: %s", out)
+	}
+	if st := s.Stats(); st.Logins+st.BadLogins != 0 || st.Connections != 0 || st.Subscribes != 0 {
+		t.Errorf("client talked to the NAS: %+v", st)
+	}
+	if st := c.Status(); st.Connected || !strings.Contains(st.LastError, "FINGERPRINT") {
+		t.Errorf("status: %+v", st)
+	}
+	if _, _, st := c.Snapshot(); st.Live() {
+		t.Error("snapshot live without a pin")
 	}
 }
