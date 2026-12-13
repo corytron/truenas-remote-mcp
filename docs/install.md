@@ -85,7 +85,7 @@ Your own browser takes the same route when you sign in with your passkey, to app
 - **A claude.ai plan that allows custom connectors.** Anthropic's help article ["Getting started with custom connectors using remote MCP"](https://support.claude.com/en/articles/11175166-getting-started-with-custom-connectors-using-remote-mcp) lists the plans.
 - **Time:** about an hour the first time, most of it in Part 5.
 
-You do **not** need a shell, SSH, Docker on your computer, or any file editing outside the web pages.
+You do **not** need SSH, Docker on your computer, or any file editing. Everything is done in the TrueNAS web interface, including one command typed into its built-in **System > Shell** page (Part 1, Step 3), because the TrueNAS forms cannot create an API key for a non-administrator user.
 
 ## Part 1. The read-only TrueNAS user, privilege and API key
 
@@ -95,94 +95,96 @@ The server logs in to TrueNAS with an **API key** (a long random string that act
 
 1. Open the TrueNAS web interface and go to **Credentials > Users**, then click **Add**.
 2. In **Username**, type `mcp-reader`.
-3. Under **Allow Access**, **clear SMB Access** (it is selected by default). Leave **WebShare Access**, **TrueNAS Access**, **Shell Access** and **SSH Access** cleared.
-4. Under **Authentication Settings**, select **Disable Password**. (It is greyed out while SMB Access is selected; clear that first.)
-5. Under **Additional Details**, type a **Full Name** such as `MCP reader (read-only)`. Leave **Create New Primary Group** selected: TrueNAS creates a group also named `mcp-reader`.
-6. In **Shell**, choose **nologin** (`/usr/sbin/nologin`).
-7. Click **Save**.
+3. Under **Allow Access** there are four checkboxes: **SMB Access**, **TrueNAS Access**, **Shell Access** and **SSH Access**. **Clear all four.** SMB Access is ticked by default; clear it first.
+4. Under **Authentication**, tick **Disable Password**. (It is greyed out while SMB Access is ticked.)
+5. Under **Additional Details**:
+   - **Full Name:** something like `MCP reader for truenas-remote-mcp`.
+   - **Groups:** leave the default, which creates a new primary group with the same name. It then shows as `Primary Group: mcp-reader`.
+   - **Home Directory:** leave `/var/empty`.
 
-You should now see `mcp-reader` in the users list.
+   There is no Shell field in this form: with **Shell Access** cleared, the user gets no login shell (`nologin`).
+6. Click **Save**.
 
-> **Important:** do not select **TrueNAS Access**. It gives the user one of the built-in administrator roles (even "Readonly Admin" can read every setting). The two narrow roles come from the privilege in Step 2.
+You should now see `mcp-reader` in the users list. If you open it again with **Edit**, the form shows all four **Allow Access** boxes cleared, **Disable Password** ticked, `Primary Group: mcp-reader` and `/var/empty`.
 
-*Path and fields from the 25.10 docs (Users screen); the `nologin` shell was checked on a live 25.10 system.*
+> **Important:** do not tick **TrueNAS Access**. It forces one of the built-in administrator roles (even "Readonly Admin" can read every setting). The two narrow roles come from the privilege in Step 2.
 
-<!-- screenshot: Credentials > Users > Add, with SMB Access cleared and Disable Password selected -->
+*Checked on a live TrueNAS 25.10 system by a tester.*
+
+<!-- screenshot: Edit User with all four Allow Access boxes cleared and Disable Password ticked -->
 
 ### Step 2: create the privilege
 
 1. Go to **Credentials > Groups** and click the **Privileges** button, then **Add**. The **New Privilege** screen opens.
 2. **Name:** `mcp-read-alerts-apps`. (It cannot be changed later.)
-3. **Groups** (the tutorial calls it **Local Groups**): choose `mcp-reader`.
+3. **Local Groups:** choose `mcp-reader`. **Do not skip this:** a privilege with no group gives nobody anything, and Step 3 then fails.
 4. **Roles:** choose exactly two: `ALERT_LIST_READ` and `APPS_READ`. Nothing else.
 5. Leave **Web Shell Access** cleared.
 6. Click **Save**.
 
-You should now see `mcp-read-alerts-apps` in the privileges list, with the group `mcp-reader` and the two roles.
+You should now see `mcp-read-alerts-apps` in the privileges list, with the group `mcp-reader` and the two roles. If the group column is empty, click **Edit** on the row, add `mcp-reader` under **Local Groups**, and save again.
 
-> **Important:** if the **Roles** list does not offer `ALERT_LIST_READ` and `APPS_READ`, do **not** pick **Readonly Admin** instead: it lets the key read the whole system. Use the [fallback in the web shell](#fallback-create-the-user-privilege-and-key-in-the-web-shell) below. (Both roles exist on 25.10 and were assigned through the API on a live system; whether the UI form lists them has not yet been checked. The 25.10 docs say only the three administrator roles are "supported in the web UI".)
+> **Important:** never pick **Readonly Admin** instead of the two roles: it lets the key read the whole system.
 
-*Path from the 25.10 docs (Groups screens); the exact label of the group field differs between two 25.10 pages.*
+*Checked on a live TrueNAS 25.10 system by a tester: the **Roles** list offers both roles.*
 
-<!-- screenshot: New Privilege with the two roles selected -->
+<!-- screenshot: New Privilege with Local Groups mcp-reader and the two roles selected -->
 
-### Step 3: create the API key
+### Step 3: create the API key (in the web shell)
 
-1. Go to **Credentials > Users**, click the `mcp-reader` row, and in its **Access** card click **View API Keys** (or use the toolbar **Settings** gear > **My API Keys**).
-2. Click **Add API Key**.
-3. **Name:** `truenas-remote-mcp`. **Username:** `mcp-reader`.
-4. Clear **Non-expiring**. In **Expires On**, pick the date two years from today in the calendar (typed dates are not accepted). The design expects a two-year key (D6).
-5. Click **Save**.
+The TrueNAS web interface cannot make this key: **My API Keys > Add** offers only administrator users in its **Username** list, and `mcp-reader` is not one. You create it with one command in the shell that is built into the web interface. No SSH is needed.
 
-You should now see the **API Key** dialog with a 64-character key and a **Copy to Clipboard** button.
+1. Go to **System > Shell**. A terminal opens in the browser, logged in as your administrator.
+2. Paste this as one line and press Enter. It creates the key for `mcp-reader`, expiring in two years (D6), and prints only the key:
 
-> **Important:** TrueNAS shows the key **only once**. Copy it now and keep it somewhere safe for Part 3 (a password manager is ideal). If you lose it, open the key's **Edit API Key** screen and use **Reset**, then put the new key in the app (Part 3, "Changing a value later").
+   ```
+   midclt call api_key.create "{\"name\": \"truenas-remote-mcp\", \"username\": \"mcp-reader\", \"expires_at\": {\"\$date\": $(( ($(date +%s) + 730*86400) * 1000 ))}}" | jq -r .key
+   ```
 
-*Path from the 25.10 docs (Managing API Keys).*
+You should see one line: a number, a dash and a long random string, such as `2-AbCd…`. That is the API key.
 
-### Fallback: create the user, privilege and key in the web shell
+> **Important:** TrueNAS shows the key **only once**. Copy it now and keep it somewhere safe for Part 3 (a password manager is ideal). If you lose it, run the command again with another name (for example `truenas-remote-mcp-2`), put the new key in the app (Part 3, "Changing a value later"), and delete the old key under **My API Keys** or with `midclt call api_key.delete <id>`.
 
-> **Important:** use this only if Step 2's **Roles** list does not offer the two roles. It does the same as Steps 1 to 3 through the TrueNAS API, from the shell built into the web interface (no SSH needed). Type each command on one line.
+If you see `[EINVAL] api_key_create: User lacks privilege role membership.` instead, the privilege from Step 2 has no group: fix **Local Groups** as described there, then run the command again.
 
-1. Go to **System > Shell**. A terminal opens in the browser, logged in as your administrator. (If a command below answers `Not authorized`, put `sudo ` in front of it.)
-2. If you already did Step 1, skip to 4: the `mcp-reader` group exists. Otherwise create the group:
+To check, run `midclt call api_key.query '[["username", "=", "mcp-reader"]]' | jq -c '.[] | {id, name, expires_at}'`. You should see one entry named `truenas-remote-mcp`.
+
+*Checked on a live TrueNAS 25.10 system by a tester.*
+
+### Alternative: create the user and privilege in the web shell
+
+Use this instead of Steps 1 and 2 if you prefer commands, or if a form does not behave as described. Type each command on one line in **System > Shell**, then do Step 3.
+
+1. Create the group:
 
    ```
    midclt call group.create '{"name": "mcp-reader", "smb": false}'
    ```
 
    You should see a single number (the group's database id).
-3. Read the group's two numbers:
+2. Read the group's two numbers:
 
    ```
    midclt call group.query '[["name", "=", "mcp-reader"]]' '{"get": true, "select": ["id", "gid"]}'
    ```
 
    You should see something like `{"id": 45, "gid": 3001}`. Below, `ID` means the first number and `GID` the second.
-4. Create the privilege, with the group's **GID** (here `3001`):
+3. Create the privilege, with the group's **GID** (here `3001`):
 
    ```
    midclt call privilege.create '{"name": "mcp-read-alerts-apps", "local_groups": [3001], "ds_groups": [], "roles": ["ALERT_LIST_READ", "APPS_READ"], "web_shell": false}'
    ```
 
    You should see a JSON object with `"name": "mcp-read-alerts-apps"` and `"roles": ["ALERT_LIST_READ", "APPS_READ"]`.
-5. If you did not do Step 1, create the user, with the group's **ID** (here `45`):
+4. Create the user, with the group's **ID** (here `45`):
 
    ```
    midclt call user.create '{"username": "mcp-reader", "full_name": "MCP reader (read-only)", "group_create": false, "group": 45, "groups": [], "password_disabled": true, "shell": "/usr/sbin/nologin", "smb": false, "home": "/var/empty", "ssh_password_enabled": false}'
    ```
 
    You should see a JSON object with `"username": "mcp-reader"`.
-6. Create the API key, expiring in two years:
 
-   ```
-   midclt call api_key.create "{\"name\": \"truenas-remote-mcp\", \"username\": \"mcp-reader\", \"expires_at\": {\"\$date\": $(( ($(date +%s) + 730*86400) * 1000 ))}}"
-   ```
-
-   You should see a JSON object whose `"key"` field holds the API key. Copy it now, as in Step 3: it is shown only once.
-7. Close the shell. Check the result in the UI: **Credentials > Groups > Privileges** lists `mcp-read-alerts-apps` with the two roles.
-
-*Payloads as used by the project's contract tests on a live 25.10 system (`tools/contract-setup`); the web-shell route itself has not yet been checked by the author.*
+*Payloads as used on live 25.10 systems (the project's contract tests and the author's own NAS).*
 
 ## Part 2. The dataset
 
@@ -668,6 +670,8 @@ Start with the app's log ([Reading the app's log](#reading-the-apps-log)). If th
 | Log, at start | `configuration error: TRUENAS_MCP_PUBLIC_URL must be an https origin without a path` | It must be exactly `https://mcp.example.net`: `https`, no `/mcp`, no trailing path. |
 | Log, at start | `configuration error: TRUENAS_MCP_NAS_URL must start with wss://` | Use `wss://192.0.2.8/api/current`, not `https://` or `ws://`. |
 | Log, at start | `configuration error: TRUENAS_MCP_NAS_FINGERPRINT: truenas: fingerprint must be a SHA-256 in hex (32 bytes)` | The fingerprint is incomplete or has extra characters. Copy the whole value after `NAS certificate SHA-256 is` (64 hex characters, colons allowed), or leave it empty to see it again (Part 4). |
+| System > Shell, Part 1 Step 3 | `[EINVAL] api_key_create: User lacks privilege role membership.` | The privilege has no group. Edit `mcp-read-alerts-apps` under **Credentials > Groups > Privileges**, add `mcp-reader` to **Local Groups**, save, and run the command again. |
+| **My API Keys > Add** | `mcp-reader` is not in the **Username** list | Expected: the form offers only administrator users. Create the key in the web shell (Part 1, Step 3). |
 | Log, at start | `configuration error: TRUENAS_MCP_NAS_API_KEY or TRUENAS_MCP_NAS_API_KEY_FILE is required` | The API key line is missing or empty. Paste the key from Part 1, Step 3. |
 | Log, at start | `configuration error: TRUENAS_MCP_CURSOR_KEY_FILE unset, internal key: create cursor_key: open /data/…: permission denied` (or `session_key`) | The app cannot write to the dataset. Check the `volumes` path is the dataset from Part 2, created with the **Apps** preset, and that the YAML still has `user: "568:568"`. If the parent dataset was made with the Generic preset, create the dataset again under an Apps-preset parent. |
 | Log, WARN | `… /data/cursor_key is group- or world-readable …` (or `session_key`) | The generated key file shows group read permission. Harmless on a dataset made with the **Apps** preset: its inherited ACL gives the `apps` group access, and only the app runs as that group. Nothing to do. On any other dataset, make sure no other user or app can read it. |
