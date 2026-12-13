@@ -2,7 +2,9 @@
 # The upgrade test (design §7.1): the latest released image writes real data
 # (passkey, OAuth grant, change journal) into a temp /data, then this tree's
 # build must keep all of it working, and must refuse data from a newer format.
-# Needs Docker and gh (GH_TOKEN in CI). UPGRADE_FROM=<tag> pins the old release.
+# The old release is resolved at run time on purpose (newest v* release, then
+# pinned by digest for the run), so it always tests upgrading from what users
+# currently run. Needs Docker and gh (GH_TOKEN in CI). UPGRADE_FROM=<tag> pins the old release.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 repo=ghcr.io/corytron/truenas-remote-mcp

@@ -3,6 +3,7 @@ package datafmt
 import (
 	"crypto/sha256"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -132,6 +133,38 @@ func TestFakeMigrationOnceAndAtomic(t *testing.T) {
 	check("v2:v1")
 	if m, _, _ := Read(p); m.Format != 2 {
 		t.Fatalf("stamp %+v", m)
+	}
+}
+
+func TestEmptyFileIsNew(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "empty.db")
+	os.WriteFile(p, nil, 0o600)
+	res, err := Prepare(p, "/data", "v9", Current, nil)
+	if err != nil || res.From != 0 || !res.Stamped {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if exists, err := Check(filepath.Join(t.TempDir(), "none.db"), "/data", Current); exists || err != nil {
+		t.Fatalf("missing file: %v %v", exists, err)
+	}
+}
+
+// TestPrepareDirRefusesBeforeWriting: a too-new second file stops the start
+// before the first file is touched.
+func TestPrepareDirRefusesBeforeWriting(t *testing.T) {
+	dir := t.TempDir()
+	first, second := filepath.Join(dir, Files[0].Name), filepath.Join(dir, Files[1].Name)
+	for _, p := range []string{first, second} {
+		db, _ := bolt.Open(p, 0o600, nil) // unversioned: would be stamped
+		db.Close()
+	}
+	Stamp(second, Meta{Format: Current + 1, App: "v99"})
+	h := fileHash(t, first)
+	var tn *TooNewError
+	if err := PrepareDir(dir, "v1", slog.New(slog.DiscardHandler)); !errors.As(err, &tn) {
+		t.Fatalf("want TooNewError, got %v", err)
+	}
+	if fileHash(t, first) != h {
+		t.Fatal("the first file was written although the second was refused")
 	}
 }
 

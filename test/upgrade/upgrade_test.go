@@ -413,21 +413,26 @@ func TestUpgrade(t *testing.T) {
 		}
 	}
 
-	// 3. Downgrade refusal: data from a newer format.
-	db := filepath.Join(e.dir, "data", "oauth.db")
-	if err := datafmt.Stamp(db, datafmt.Meta{Format: datafmt.Current + 1, App: "v99.0.0"}); err != nil {
-		t.Fatal(err)
-	}
-	before, _ := os.ReadFile(db)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "docker", e.args(oldImage, newBin, false)...).CombinedOutput()
-	want := fmt.Sprintf("data in /data was written by format %d (app v99.0.0); this build reads up to %d: use that version or newer",
-		datafmt.Current+1, datafmt.Current)
-	if err == nil || !strings.Contains(string(out), want) {
-		t.Errorf("downgrade: err %v, want a non-zero exit with %q; output:\n%s", err, want, out)
-	}
-	if after, _ := os.ReadFile(db); !bytes.Equal(before, after) {
-		t.Error("the refused start modified oauth.db")
+	// 3. Downgrade refusal, for each file: data from a newer format.
+	for _, f := range []string{"oauth.db", "changes.db"} {
+		db := filepath.Join(e.dir, "data", f)
+		orig, _ := os.ReadFile(db)
+		if err := datafmt.Stamp(db, datafmt.Meta{Format: datafmt.Current + 1, App: "v99.0.0"}); err != nil {
+			t.Fatal(err)
+		}
+		before, _ := os.ReadFile(db)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		cmd := exec.CommandContext(ctx, "docker", e.args(oldImage, newBin, false)...)
+		out, _ := cmd.CombinedOutput()
+		cancel()
+		want := fmt.Sprintf("data in /data was written by format %d (app v99.0.0); this build reads up to %d: use that version or newer",
+			datafmt.Current+1, datafmt.Current)
+		if code := cmd.ProcessState.ExitCode(); code != 1 || !strings.Contains(string(out), want) {
+			t.Errorf("downgrade (%s): exit %d, want 1 with %q; output:\n%s", f, code, want, out)
+		}
+		if after, _ := os.ReadFile(db); !bytes.Equal(before, after) {
+			t.Errorf("the refused start modified %s", f)
+		}
+		os.WriteFile(db, orig, 0o600) // back to the real stamp for the next file
 	}
 }

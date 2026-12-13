@@ -69,28 +69,15 @@ func Prepare(path, dir, app string, current int, migs []Migration) (Result, erro
 	if len(migs) != current-1 {
 		return Result{}, fmt.Errorf("datafmt: %d migrations for format %d", len(migs), current)
 	}
-	_, statErr := os.Stat(path)
-	exists := statErr == nil
-	if exists { // look read-only first, so a refusal writes nothing
-		ro := openOptions
-		ro.ReadOnly = true
-		db, err := bolt.Open(path, 0o600, &ro)
-		if err != nil {
-			return Result{}, err
-		}
-		m, ok, err := read(db)
-		db.Close()
-		if err != nil {
-			return Result{}, err
-		}
-		if ok && m.Format > current {
-			return Result{From: m.Format, To: m.Format}, &TooNewError{Dir: dir, Found: m, Reader: current}
-		}
-		if ok && m.Format == current { // the usual start: nothing to write
-			return Result{From: current, To: current}, nil
-		}
-	} else if !errors.Is(statErr, os.ErrNotExist) {
-		return Result{}, statErr
+	exists, m, ok, err := look(path)
+	if err != nil {
+		return Result{}, err
+	}
+	if ok && m.Format > current {
+		return Result{From: m.Format, To: m.Format}, &TooNewError{Dir: dir, Found: m, Reader: current}
+	}
+	if ok && m.Format == current { // the usual start: nothing to write
+		return Result{From: current, To: current}, nil
 	}
 	db, err := bolt.Open(path, 0o600, &openOptions)
 	if err != nil {
@@ -132,6 +119,35 @@ func Prepare(path, dir, app string, current int, migs []Migration) (Result, erro
 		return Result{}, err
 	}
 	return res, nil
+}
+
+// look reads the stamp of path read-only, writing nothing. A missing or
+// empty (0-byte) file reports exists false: it counts as new.
+func look(path string) (exists bool, m Meta, ok bool, err error) {
+	st, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, m, false, nil
+	}
+	if err != nil {
+		return false, m, false, err
+	}
+	if st.Size() == 0 {
+		return false, m, false, nil
+	}
+	m, ok, err = Read(path)
+	return true, m, ok, err
+}
+
+// Check refuses, with a *TooNewError, a file at path written by a format
+// newer than current, without writing anything. exists is false for a
+// missing or empty file. The offline admin commands call it before they open
+// the file; PrepareDir calls it for every file before migrating any.
+func Check(path, dir string, current int) (exists bool, err error) {
+	exists, m, ok, err := look(path)
+	if err == nil && ok && m.Format > current {
+		err = &TooNewError{Dir: dir, Found: m, Reader: current}
+	}
+	return exists, err
 }
 
 // Read returns the stamp of the file at path (ok false if unversioned).
@@ -196,10 +212,17 @@ var Files = []struct {
 	{"changes.db", nil}, // change tracker state and journal
 }
 
-// PrepareDir runs Prepare on every file in Files, in order, and logs the
-// format. It stops at the first error; files already prepared stay valid for
-// this build and for older builds of the same format.
+// PrepareDir checks every file in Files first and refuses before writing
+// anything if one is too new, so no pair is left half upgraded by a refusal.
+// Then it runs Prepare on each, in order, and logs the format. A migration
+// failure in a later file leaves the earlier ones migrated and the later one
+// as it was; the next start resumes from there.
 func PrepareDir(dir, app string, log *slog.Logger) error {
+	for _, f := range Files {
+		if _, err := Check(filepath.Join(dir, f.Name), dir, Current); err != nil {
+			return err
+		}
+	}
 	for _, f := range Files {
 		res, err := Prepare(filepath.Join(dir, f.Name), dir, app, Current, f.Migrations)
 		if err != nil {

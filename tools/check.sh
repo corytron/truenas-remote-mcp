@@ -70,7 +70,10 @@ fi
 
 if want upgrade; then
   echo "== upgrade test (latest release to this tree)"
-  if need docker && need gh; then tools/upgrade-test.sh || fail=1; fi
+  if ! docker info >/dev/null 2>&1; then
+    if [ -n "${CI:-}" ]; then echo "upgrade test: Docker is not available"; fail=1
+    else echo "upgrade test skipped: no Docker (CI runs it)"; fi
+  elif need gh; then tools/upgrade-test.sh || fail=1; fi
 fi
 
 [ "$fail" -eq 0 ] && echo "all checks passed" || { echo "CHECKS FAILED"; exit 1; }

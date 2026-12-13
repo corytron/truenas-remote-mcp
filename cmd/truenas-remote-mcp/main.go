@@ -74,15 +74,25 @@ func newLogger(level string) *slog.Logger {
 // `passkey reset` against the oauth database. The server must be stopped (the
 // database file is locked while it runs). It reports whether args named one.
 func adminCommand(args []string, getenv func(string) string, out, errOut io.Writer) (handled bool, code int) {
-	db := filepath.Join(config.DataDirFrom(getenv), "oauth.db")
-	var err error
+	dir := config.DataDirFrom(getenv)
+	db := filepath.Join(dir, "oauth.db")
+	var cmd func(string, io.Writer) error
+	var what string
 	switch {
 	case len(args) == 2 && args[0] == "revoke" && args[1] == "--all":
-		err = cli.RevokeAll(db, out)
+		cmd, what = cli.RevokeAll, "revoke"
 	case len(args) == 2 && args[0] == "passkey" && args[1] == "reset":
-		err = cli.ResetPasskeys(db, out)
+		cmd, what = cli.ResetPasskeys, "reset"
 	default:
 		return false, 0
+	}
+	// Design §7.1: never write to data from a newer format, never create the file.
+	exists, err := datafmt.Check(db, dir, datafmt.Current)
+	if err == nil && !exists {
+		err = fmt.Errorf("no data: %s does not exist or is empty, so there is nothing to %s (is %s set to the data directory?)", db, what, config.EnvDataDir)
+	}
+	if err == nil {
+		err = cmd(db, out)
 	}
 	if err != nil {
 		fmt.Fprintln(errOut, "error:", err)
