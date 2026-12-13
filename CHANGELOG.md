@@ -9,6 +9,10 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ## Unreleased
 
+## 1.0 beta 3 (2026-12-13)
+
+Claude can now update your out-of-date apps when you turn it on, the sign-in and approval pages have a new look with a setup QR in the log, and updates from this version on are checked to keep your passkey and connections.
+
 ### Added
 - Stored data now carries a format version. Data from earlier releases is recognised and
   stamped on first start, a future release that changes the format migrates it on first start,
