@@ -5,16 +5,27 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
+	"syscall"
 )
+
+// getuid is replaceable in tests.
+var getuid = os.Getuid
+
+// warnedKeys makes the loose-mode warning once per path per process.
+var warnedKeys sync.Map
 
 // LoadOrCreateKey returns the key stored at <dir>/<name>. If the file does not
 // exist it is created once with size random bytes (crypto/rand), mode 0600,
 // written to a temporary file and linked into place, so a concurrent start
 // never sees a partial key and never overwrites one (design §7, D25). An
-// existing file that is group- or world-accessible, not a regular file, or
-// shorter than min is refused. Nothing assumes a particular uid: the file is
+// existing file that is not a regular file, not owned by the process uid,
+// world-writable, or shorter than min is refused; group- or world-readable
+// only logs a warning, because ACL inheritance on TrueNAS datasets made with
+// the Apps preset can set group bits on files the app creates. Nothing assumes a particular uid: the file is
 // created by, and owned by, the running process.
 func LoadOrCreateKey(dir, name string, size, min int) ([]byte, error) {
 	path := filepath.Join(dir, name)
@@ -44,6 +55,10 @@ func LoadOrCreateKey(dir, name string, size, min int) ([]byte, error) {
 		return nil, fmt.Errorf("write %s: %w", name, werr)
 	}
 	// Link fails if the file exists: the first starter wins, the loser reads.
+	// Some ACL inheritance ignores the open mode, so set it explicitly.
+	if err := os.Chmod(tmp.Name(), 0o600); err != nil {
+		return nil, fmt.Errorf("chmod %s: %w", name, err)
+	}
 	if err := os.Link(tmp.Name(), path); err != nil {
 		if errors.Is(err, fs.ErrExist) {
 			return readKey(path, min)
@@ -67,8 +82,17 @@ func readKey(path string, min int) ([]byte, error) {
 	if !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", path)
 	}
-	if fi.Mode().Perm()&0o077 != 0 {
-		return nil, fmt.Errorf("%s is group- or world-accessible (mode %04o); chmod 600 it or delete it to regenerate", path, fi.Mode().Perm())
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Uid) != getuid() {
+		return nil, fmt.Errorf("%s is owned by uid %d, not the process uid %d; delete it to regenerate", path, st.Uid, getuid())
+	}
+	if fi.Mode().Perm()&0o002 != 0 {
+		return nil, fmt.Errorf("%s is world-writable (mode %04o); chmod 600 it or delete it to regenerate", path, fi.Mode().Perm())
+	}
+	if fi.Mode().Perm()&0o044 != 0 {
+		if _, seen := warnedKeys.LoadOrStore(path, true); !seen {
+			slog.Warn("key file is group- or world-readable; continuing (ACL-inherited modes are expected on Apps datasets)",
+				"path", path, "mode", fmt.Sprintf("%04o", fi.Mode().Perm()))
+		}
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
