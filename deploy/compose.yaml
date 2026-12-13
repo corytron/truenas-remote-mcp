@@ -1,9 +1,9 @@
-# TrueNAS Custom App (docker compose). Placeholders only; see deploy/README.md and docs/design.md §7.
+# TrueNAS Custom App (docker compose). Placeholders only; see docs/install.md and docs/design.md §7.
 # UI-only install (D25): no secret files. The internal keys are generated in /data.
 name: truenas-remote-mcp
 services:
   mcp:
-    # Pin version AND digest (D15). Verify the cosign signature first (README step 2).
+    # Pin version AND digest (D15). Verify the cosign signature first (docs/install.md, Updating).
     image: ghcr.io/corytron/truenas-remote-mcp:${TRUENAS_MCP_VERSION}@${TRUENAS_MCP_DIGEST}
     # TrueNAS "apps" user, so the built-in Apps dataset preset has the right owner.
     # Plain docker can keep the image default 65532:65532; any uid works.
