@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"time"
 
 	"github.com/corytron/truenas-remote-mcp/internal/oauth"
 	"github.com/modelcontextprotocol/go-sdk/auth"
@@ -33,6 +34,13 @@ type Options struct {
 	Version     string
 	PageSize    int // default DefaultPageSize
 	Log         *slog.Logger
+
+	// Updater turns on update_app (D27); nil means the tool is not listed.
+	Updater Updater
+	// UpdateTimeout bounds the wait for an update job (default 15 min).
+	// ResponseWait is how long a call waits before returning RUNNING
+	// (default 80 s). JobPoll is the job polling interval (default 3 s).
+	UpdateTimeout, ResponseWait, JobPoll time.Duration
 }
 
 // MetadataURLFor derives the protected-resource metadata URL for resource:
@@ -80,13 +88,15 @@ func Handler(o Options) (http.Handler, error) {
 		if subtle.ConstantTimeCompare([]byte(ti.Audience), []byte(o.Resource)) != 1 {
 			return nil, fmt.Errorf("%w: wrong audience", auth.ErrInvalidToken)
 		}
-		return &auth.TokenInfo{Scopes: ti.Scopes, Expiration: ti.Expiration, UserID: ti.UserID}, nil
+		return &auth.TokenInfo{Scopes: ti.Scopes, Expiration: ti.Expiration, UserID: ti.UserID,
+			Extra: map[string]any{"client_id": ti.ClientID}}, nil
 	}
 	protected := auth.RequireBearerToken(verifier, &auth.RequireBearerTokenOptions{ResourceMetadataURL: o.MetadataURL, Scopes: []string{RequiredScope}})(h)
 	return http.NewCrossOriginProtection().Handler(protected), nil
 }
 
-// NewServer builds the SDK server with the three tools registered.
+// NewServer builds the SDK server with the three read tools registered, and
+// update_app when o.Updater is set.
 func NewServer(o Options) *sdk.Server {
 	if o.PageSize <= 0 {
 		o.PageSize = DefaultPageSize
@@ -95,8 +105,12 @@ func NewServer(o Options) *sdk.Server {
 		o.Log = slog.Default()
 	}
 	t := &tools{src: o.Source, j: o.Journal, log: o.Log, pageSize: o.PageSize}
+	instr := "View of one TrueNAS SCALE system: alerts, app updates and a change feed. "
+	if o.Updater != nil {
+		instr += "update_app can update an app, only when the user asked for it (preview first). "
+	}
 	s := sdk.NewServer(&sdk.Implementation{Name: "truenas-remote-mcp", Version: o.Version}, &sdk.ServerOptions{
-		Instructions: "Read-only view of one TrueNAS SCALE system. " + untrustedNote,
+		Instructions: instr + untrustedNote,
 	})
 	ro := func(title string) *sdk.ToolAnnotations {
 		f := false
@@ -127,5 +141,18 @@ func NewServer(o Options) *sdk.Server {
 			"Alert level scale (level_rank):\n" + levelTable() + untrustedNote,
 		Annotations: ro("Get changes"),
 	}, t.getChanges)
+	if o.Updater != nil {
+		u := &updater{u: o.Updater, src: o.Source, log: o.Log, timeout: o.UpdateTimeout, responseWait: o.ResponseWait, poll: o.JobPoll}
+		if u.timeout <= 0 {
+			u.timeout = DefaultUpdateTimeout
+		}
+		if u.responseWait <= 0 {
+			u.responseWait = DefaultResponseWait
+		}
+		if u.poll <= 0 {
+			u.poll = DefaultJobPoll
+		}
+		u.register(s)
+	}
 	return s
 }

@@ -25,7 +25,7 @@ const (
 	EnvListen         = "TRUENAS_MCP_LISTEN"               // default :8080
 	EnvPublicURL      = "TRUENAS_MCP_PUBLIC_URL"           // required: https origin, e.g. https://mcp.example.net
 	EnvNASURL         = "TRUENAS_MCP_NAS_URL"              // required: wss://<nas>/api/current
-	EnvNASUser        = "TRUENAS_MCP_NAS_USER"             // default mcp-reader (design §4)
+	EnvNASUser        = "TRUENAS_MCP_NAS_USER"             // default truenas-mcp (design §4)
 	EnvNASKeyFile     = "TRUENAS_MCP_NAS_API_KEY_FILE"     // file holding the API key (or use TRUENAS_MCP_NAS_API_KEY)
 	EnvNASKey         = "TRUENAS_MCP_NAS_API_KEY"          // alternative to the file; the file wins; cleared from the environment after reading
 	EnvNASFingerprint = "TRUENAS_MCP_NAS_FINGERPRINT"      // optional: SHA-256 of the NAS certificate; empty = show it in the log, do not connect
@@ -37,6 +37,7 @@ const (
 	EnvProxyCIDRs     = "TRUENAS_MCP_TRUSTED_PROXY_CIDRS"  // required with the header, comma separated
 	EnvPollInterval   = "TRUENAS_MCP_POLL_INTERVAL"        // default 1m
 	EnvLogLevel       = "TRUENAS_MCP_LOG_LEVEL"            // debug|info|warn|error, default info
+	EnvAppUpdates     = "TRUENAS_MCP_ENABLE_APP_UPDATES"   // "true" turns on update_app (design §5, D27); default off
 )
 
 // Config is the validated configuration.
@@ -55,6 +56,9 @@ type Config struct {
 	ProxyCIDRs     []netip.Prefix
 	PollInterval   time.Duration
 	LogLevel       string
+	// AppUpdates turns on the update_app tool and the truenas:apps:update
+	// scope (D27). Off unless the variable is exactly "true".
+	AppUpdates bool
 
 	// DevInsecureOwner allows starting without the passkey authenticator
 	// (#5). It only works when Listen is a loopback address.
@@ -101,12 +105,19 @@ func Load(args []string, getenv func(string) string, readFile func(string) ([]by
 	}
 	c.Listen = orDefault(*listen, orDefault(getenv(EnvListen), ":8080"))
 	c.DevInsecureOwner = *dev
-	c.NASUser = orDefault(getenv(EnvNASUser), "mcp-reader")
+	c.NASUser = orDefault(getenv(EnvNASUser), "truenas-mcp")
 	c.DataDir = orDefault(getenv(EnvDataDir), "/data")
 	c.NASURL = getenv(EnvNASURL)
 	c.NASFingerprint = getenv(EnvNASFingerprint)
 	c.ProxyHeader = getenv(EnvProxyHeader)
 	c.LogLevel = strings.ToLower(orDefault(getenv(EnvLogLevel), "info"))
+	switch v := strings.ToLower(strings.TrimSpace(getenv(EnvAppUpdates))); v {
+	case "", "false":
+	case "true":
+		c.AppUpdates = true
+	default:
+		return c, fmt.Errorf("config: %s must be true or false, got %q", EnvAppUpdates, v)
+	}
 
 	var errs []error
 	req := func(name, v string) {

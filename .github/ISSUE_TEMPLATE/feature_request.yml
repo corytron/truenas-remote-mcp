@@ -6,11 +6,11 @@ body:
     attributes:
       value: |
         This is a personal project with no roadmap (CONTRIBUTING.md); a request is
-        welcome and may stay open for a while. Version 1 is read-only on purpose
-        (`docs/design.md`): write, shell, start/stop and upgrade tools are not planned
-        for it, and would each need their own narrower credential. If your request is one
-        of those, say why it matters to you anyway. A security problem is not a feature
-        request: see SECURITY.md.
+        welcome and may stay open for a while. Version 1 reads alerts and apps, and can
+        update apps only when the owner enables it (`docs/design.md`, D27). Other write,
+        shell and start/stop tools are not planned, and would each need a decision in the
+        design. If your request is one of those, say why it matters to you anyway. A
+        security problem is not a feature request: see SECURITY.md.
   - type: textarea
     id: problem
     attributes:

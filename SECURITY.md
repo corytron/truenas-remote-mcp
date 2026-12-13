@@ -36,9 +36,11 @@ TrueNAS API key, a token or a passkey.
   code or refresh token that can be replayed without the grant being revoked,
   a revoked login that still works, tokens or the API key written to a log,
   an error text or a file.
-- **Reaching more than read-only data:** any way to make the server call a
-  TrueNAS method other than the listed read-only ones, or to use its API key
-  for something else.
+- **Reaching more than the server is allowed to do:** any way to make the
+  server call a TrueNAS method other than its listed reads and the two app
+  update methods (`app.upgrade`, `app.pull_images`), to update an app without
+  the `truenas:apps:update` scope or while app updates are off, to update an
+  app that has no pending update, or to use its API key for something else.
 - **Untrusted text:** alert or app text that reaches the assistant with markup
   or control characters the server promises to remove.
 - **The image:** a published image that is not signed by this repository's
@@ -63,13 +65,20 @@ What the server relies on, in the order a request meets it ([design §2 and
 2. **The OAuth authorization server inside the container.** Issues short-lived
    access tokens and rotating refresh tokens to clients that present a valid
    client metadata document, with PKCE. A token is bound to this server's
-   address and to the `truenas:read` scope.
+   address and to its scopes: `truenas:read`, plus `truenas:apps:update`
+   when app updates are enabled and the owner approved it.
 3. **The passkey owner.** The one person who can approve a client, from a
    passkey on their own device. Approving a client is the only way a token
    comes into being; the owner can list and revoke every session.
-4. **The read-only TrueNAS key.** The container holds one API key restricted
-   to a role that can read alerts and apps. Even a fully compromised server
-   can read what that role reads and nothing more.
+4. **The TrueNAS key.** The container holds one API key restricted to
+   `ALERT_LIST_READ` plus `APPS_READ`, or `APPS_WRITE` when the owner enables
+   app updates. With `APPS_READ`, even a fully compromised server can read
+   alerts and apps and nothing more. **With `APPS_WRITE` it is an accepted
+   risk (D27):** TrueNAS has no narrower role for updates, and `APPS_WRITE`
+   also allows creating apps, which amounts to full control of the NAS. The
+   server's code only calls `app.upgrade` and `app.pull_images` (an
+   allowlist checked by tests), but a compromised server or a stolen key is
+   not bound by that.
 
 ## What is checked automatically
 

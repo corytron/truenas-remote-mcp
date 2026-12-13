@@ -82,7 +82,7 @@ type Event struct {
 type Config struct {
 	// URL is the WebSocket endpoint, e.g. "wss://192.0.2.8/api/current".
 	URL string
-	// Username and APIKey are the dedicated read-only user's credentials.
+	// Username and APIKey are the dedicated service user's credentials (design §4).
 	Username string
 	APIKey   string
 	// Fingerprint is the SHA-256 of the NAS certificate (DER), hex, colons

@@ -1,4 +1,5 @@
-// Package mcp serves the three read-only tools of design §5 over the
+// Package mcp serves the tools of design §5 (three read-only tools, plus
+// update_app when app updates are enabled, D27) over the
 // official SDK's streamable HTTP transport, behind bearer-token auth.
 package mcp
 
@@ -48,6 +49,7 @@ const (
 	CodeInvalidCursor = "invalid_cursor"
 	CodeNASError      = "nas_error"
 	CodeInternal      = "internal"
+	// update_app adds unknown_app, no_update, busy and insufficient_scope (update.go).
 )
 
 // toolError is returned from a handler; the SDK packs its text into an

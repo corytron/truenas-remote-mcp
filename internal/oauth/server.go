@@ -137,8 +137,25 @@ func (e *graceEntry) zero() {
 	clear(e.resp.refresh)
 }
 
+// Scopes (design §3.3).
+const (
+	ScopeRead       = "truenas:read"
+	ScopeAppsUpdate = "truenas:apps:update" // only when app updates are enabled (D27)
+	ScopeOffline    = "offline_access"
+)
+
 // DefaultScopes are advertised when Config.Scopes is empty.
-var DefaultScopes = []string{"truenas:read", "offline_access"}
+var DefaultScopes = []string{ScopeRead, ScopeOffline}
+
+// AppUpdateScopes are advertised when app updates are enabled (D27).
+var AppUpdateScopes = []string{ScopeRead, ScopeAppsUpdate, ScopeOffline}
+
+// scopeText is the consent page's plain-language line for each scope.
+var scopeText = map[string]string{
+	ScopeRead:       "Read TrueNAS alerts and app updates",
+	ScopeAppsUpdate: "Update installed apps (this can restart apps)",
+	ScopeOffline:    "Stay connected (refresh tokens)",
+}
 
 // New validates cfg and returns a Server.
 func New(cfg Config) (*Server, error) {
@@ -378,7 +395,15 @@ func (s *Server) parseAuthorize(v url.Values) (authRequest, *oauthError) {
 
 func (s *Server) parseScope(raw string) ([]string, *oauthError) {
 	if strings.TrimSpace(raw) == "" {
-		return []string{s.cfg.Scopes[0]}, nil
+		// No scope requested: every advertised resource scope (not
+		// offline_access, which is implied). The consent page lists them.
+		var out []string
+		for _, sc := range s.cfg.Scopes {
+			if sc != ScopeOffline {
+				out = append(out, sc)
+			}
+		}
+		return out, nil
 	}
 	var out []string
 	for _, sc := range strings.Fields(raw) {
@@ -445,14 +470,37 @@ var consentTmpl = template.Must(template.New("consent").Parse(`<!doctype html><m
 <title>Authorize access</title>
 <h1>Authorize access</h1>
 <p><strong>Only approve if you just clicked Connect in your own claude.ai. Anyone can send you this link.</strong></p>
-<p>The application at <strong>{{.Origin}}</strong> asks to read this server's TrueNAS status.</p>
-<p>Scopes: {{range .Scopes}}<code>{{.}}</code> {{end}}</p>
+<p>The application at <strong>{{.Origin}}</strong> asks to:</p>
+<ul>{{range .Scopes}}<li>{{.Text}} (<code>{{.Name}}</code>)</li>
+{{end}}</ul>
 <form method="post" action="/consent">
-{{range $k, $v := .Fields}}<input type="hidden" name="{{$k}}" value="{{$v}}">
+{{if .AppUpdates}}<p><label><input type="checkbox" name="allow_app_updates" value="1"> {{.AppUpdates.Text}} (<code>{{.AppUpdates.Name}}</code>)</label><br>
+Leave this unticked to allow reading only.</p>
+{{end}}{{range $k, $v := .Fields}}<input type="hidden" name="{{$k}}" value="{{$v}}">
 {{end}}<input type="hidden" name="csrf" value="{{.CSRF}}">
 <button name="decision" value="approve">Approve</button>
 <button name="decision" value="deny">Deny</button>
 </form>`))
+
+type consentScope struct{ Name, Text string }
+
+// consentScopes splits the requested scopes into the listed ones and the
+// app-updates scope, which is an opt-in checkbox, unticked by default (D27).
+func consentScopes(scopes []string) (listed []consentScope, appUpdates *consentScope) {
+	out := make([]consentScope, 0, len(scopes))
+	for _, sc := range scopes {
+		if sc == ScopeAppsUpdate {
+			appUpdates = &consentScope{sc, scopeText[sc]}
+			continue
+		}
+		t := scopeText[sc]
+		if t == "" {
+			t = sc
+		}
+		out = append(out, consentScope{sc, t})
+	}
+	return out, appUpdates
+}
 
 func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	req, client, e := s.validate(r.Context(), r.URL.Query())
@@ -474,9 +522,10 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		"code_challenge": req.Challenge, "code_challenge_method": "S256",
 		"resource": req.Resource, "state": req.State, "scope": strings.Join(req.Scopes, " "),
 	}
+	listed, appUpdates := consentScopes(req.Scopes)
 	pageHeaders(w)
 	_ = consentTmpl.Execute(w, map[string]any{
-		"Origin": client.Origin, "Scopes": req.Scopes, "Fields": fields,
+		"Origin": client.Origin, "Scopes": listed, "AppUpdates": appUpdates, "Fields": fields,
 		"CSRF": s.cfg.Sessions.CSRFToken(sess),
 	})
 }
@@ -498,7 +547,7 @@ func (s *Server) handleConsent(w http.ResponseWriter, r *http.Request) {
 	}
 	v := url.Values{}
 	for k, vs := range r.PostForm {
-		if k != "csrf" && k != "decision" {
+		if k != "csrf" && k != "decision" && k != "allow_app_updates" {
 			v[k] = vs
 		}
 	}
@@ -514,6 +563,10 @@ func (s *Server) handleConsent(w http.ResponseWriter, r *http.Request) {
 	if r.PostForm.Get("decision") != "approve" {
 		redirectError(w, r, req, s.cfg.Issuer, oerr("access_denied", "the owner denied the request"))
 		return
+	}
+	// truenas:apps:update is granted only when its checkbox was ticked (D27).
+	if r.PostForm.Get("allow_app_updates") != "1" {
+		req.Scopes = slices.DeleteFunc(req.Scopes, func(sc string) bool { return sc == ScopeAppsUpdate })
 	}
 	if _, dup := s.seen.LoadOrStore(client.ID, struct{}{}); !dup {
 		// Lets the owner record the client_id (design §3.2, D26).
@@ -722,7 +775,9 @@ func (s *Server) grantRefresh(p map[string]string, ip string) (*tokenResponse, *
 		return nil, oerr("invalid_target", "resource does not match the authorization")
 	}
 	scope := fam.Scope
-	if raw, has := p["scope"]; has {
+	// An empty scope on refresh keeps the grant (parseScope's default is for
+	// /authorize and could exceed an older, narrower grant).
+	if raw, has := p["scope"]; has && strings.TrimSpace(raw) != "" {
 		req, perr := s.parseScope(raw)
 		if perr != nil {
 			return nil, perr
@@ -821,7 +876,16 @@ func (s *Server) Verify(token string) (TokenInfo, error) {
 	if !s.cfg.Now().Before(acc.Expires) || subtle.ConstantTimeCompare([]byte(acc.Audience), []byte(s.cfg.Resource)) != 1 {
 		return TokenInfo{}, ErrInvalidToken
 	}
-	return TokenInfo{Scopes: strings.Fields(acc.Scope), Expiration: acc.Expires, UserID: "owner",
+	// Only scopes this server currently advertises count: a token granted
+	// truenas:apps:update while app updates were on carries no write once
+	// they are off (D27).
+	var scopes []string
+	for _, sc := range strings.Fields(acc.Scope) {
+		if slices.Contains(s.cfg.Scopes, sc) {
+			scopes = append(scopes, sc)
+		}
+	}
+	return TokenInfo{Scopes: scopes, Expiration: acc.Expires, UserID: "owner",
 		ClientID: acc.ClientID, FamilyID: acc.FamilyID, Audience: acc.Audience}, nil
 }
 
