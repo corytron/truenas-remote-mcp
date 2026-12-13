@@ -31,8 +31,13 @@ import (
 	"github.com/corytron/truenas-remote-mcp/internal/truenas"
 )
 
-// version is set at build time (-ldflags "-X main.version=...").
-var version = "dev"
+// version, commit and date are set at build time
+// (-ldflags "-X main.version=... -X main.commit=... -X main.date=...").
+var (
+	version = "dev"
+	commit  = "unknown"
+	date    = "unknown"
+)
 
 func main() {
 	if handled, code := adminCommand(os.Args[1:], os.Getenv, os.Stdout, os.Stderr); handled {
@@ -229,7 +234,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()
-	log.Info("listening", "addr", ln.Addr().String(), "version", version, "resource", cfg.Resource())
+	log.Info("listening", "addr", ln.Addr().String(), "version", version, "commit", commit, "built", date, "resource", cfg.Resource())
 	if ready != nil {
 		ready <- ln.Addr().String()
 	}

@@ -1,0 +1,46 @@
+# TrueNAS Custom App (docker compose). Placeholders only; see deploy/README.md and docs/design.md §7.
+name: truenas-remote-mcp
+services:
+  mcp:
+    # Pin version AND digest (D15). Verify the cosign signature first (README step 2).
+    image: ghcr.io/corytron/truenas-remote-mcp:${TRUENAS_MCP_VERSION}@${TRUENAS_MCP_DIGEST}
+    user: "65532:65532"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 100
+    mem_limit: 128m
+    cpus: 0.5
+    stop_grace_period: 15s
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    ports:
+      # Host 8920 -> container 8080. Bind to the NAS address the tunnel reaches, not 0.0.0.0;
+      # the NAS firewall must allow only the tunnel source (O4).
+      - "${TRUENAS_MCP_BIND_ADDR}:8920:8080"
+    environment:
+      TRUENAS_MCP_PUBLIC_URL: ${TRUENAS_MCP_PUBLIC_URL}
+      TRUENAS_MCP_NAS_URL: ${TRUENAS_MCP_NAS_URL}
+      TRUENAS_MCP_NAS_FINGERPRINT: ${TRUENAS_MCP_NAS_FINGERPRINT}
+      TRUENAS_MCP_NAS_USER: ${TRUENAS_MCP_NAS_USER:-mcp-reader}
+      TRUENAS_MCP_NAS_API_KEY_FILE: /run/secrets/nas_api_key
+      TRUENAS_MCP_CURSOR_KEY_FILE: /run/secrets/cursor_key
+      TRUENAS_MCP_SESSION_KEY_FILE: /run/secrets/session_key
+      TRUENAS_MCP_TRUSTED_PROXY_HEADER: ${TRUENAS_MCP_TRUSTED_PROXY_HEADER}
+      TRUENAS_MCP_TRUSTED_PROXY_CIDRS: ${TRUENAS_MCP_TRUSTED_PROXY_CIDRS}
+      TRUENAS_MCP_LOG_LEVEL: ${TRUENAS_MCP_LOG_LEVEL:-info}
+    secrets: [nas_api_key, cursor_key, session_key]
+    volumes:
+      - ${TRUENAS_MCP_DATA_PATH}:/data
+    networks: [mcp]
+secrets:
+  nas_api_key:
+    file: ${TRUENAS_MCP_SECRETS_DIR}/nas_api_key
+  cursor_key:
+    file: ${TRUENAS_MCP_SECRETS_DIR}/cursor_key
+  session_key:
+    file: ${TRUENAS_MCP_SECRETS_DIR}/session_key
+networks:
+  mcp:
+    driver: bridge

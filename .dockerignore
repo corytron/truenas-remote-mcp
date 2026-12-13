@@ -1,0 +1,10 @@
+local/
+.claude/
+build/
+dist/
+.git/
+.github/
+docs/
+deploy/
+*.md
+**/*_test.go

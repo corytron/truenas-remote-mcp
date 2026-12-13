@@ -186,7 +186,9 @@ Official MCP Go SDK (`modelcontextprotocol/go-sdk`, pinned v1.9.x), streamable H
 - **Image:**
   - The Go static binary (`CGO_ENABLED=0`, `-trimpath`) on `gcr.io/distroless/static:nonroot`. No shell, no package manager.
   - Built for `linux/amd64` and `linux/arm64`.
-  - The healthcheck is the binary's own `healthcheck` subcommand.
+  - The healthcheck is the binary's own `healthcheck` subcommand (`HEALTHCHECK` every 30 s).
+  - `Dockerfile`: multi-stage, both bases pinned by digest (Dependabot bumps them), built with the Go toolchain the image tag provides (`GOTOOLCHAIN=local`, so the tag must match `go.mod`'s toolchain line). Build args `VERSION`, `COMMIT`, `DATE` are stamped with `-ldflags -X main.{version,commit,date}` and set as OCI labels. Runtime stage holds only the binary and the base's CA certs; `USER 65532:65532`. The build context excludes `local/`, `.claude/`, `build/`, `.git/`, docs and tests. Size about 7 MB.
+  - Templates are in `deploy/` (`compose.yaml`, `.env.example`, `README.md` with the deploy and upgrade steps). The compose file binds host 8920 to `<bind-addr>` (the NAS address the tunnel reaches), never `0.0.0.0`.
 - **Runtime (TrueNAS custom app, compose):**
   - Read-only root filesystem, `cap_drop: [ALL]`, `no-new-privileges`, default seccomp, uid/gid 65532.
   - Limits: pids 100, memory 128 MiB, CPU 0.5.
@@ -222,16 +224,16 @@ Official MCP Go SDK (`modelcontextprotocol/go-sdk`, pinned v1.9.x), streamable H
 Issue first → branch from `main` named with the issue number → PR with "Closes #N", auto-merge armed. Never push to `main`. Small working steps; `tools/check.sh` before each commit.
 
 ### 9.2 CI
-- **One job, "Checks",** grows as code lands: private-data and secret scan (gitleaks), then `gofmt`, `go vet`, staticcheck, govulncheck, `go test` (with short fuzz), docker build, Trivy.
+- **One job, "Checks",** grows as code lands: private-data and secret scan (gitleaks), then `gofmt`, `go vet`, staticcheck, govulncheck, `go test` (with short fuzz).
+- **A second job, "Image"** (separate so "Checks" keeps its name for branch protection): builds the image without pushing, then Trivy (HIGH and CRITICAL with a fix fail the job).
 - Dependabot for Go modules, the base image and Actions.
 
 ### 9.3 Release
-- On a `vX.Y` tag (prereleases `vX.Y-beta.N`, never moved), with a codename per X.Y (`.github/codenames.json`; the release notes open with the name's meaning from `.github/codename-notes.json`):
-  1. Build amd64 + arm64.
-  2. Attach the SBOM and provenance.
-  3. Sign with cosign keyless (GitHub OIDC).
-  4. Push to GHCR.
-  5. `gh release create --generate-notes`.
+- On a `vX.Y` tag (prereleases `vX.Y-beta.N`, never moved), with a codename per X.Y (`.github/codenames.json`; the release notes open with the name's meaning from `.github/codename-notes.json`; no entry means no heading). `.github/workflows/release.yml`, every action pinned by SHA, `permissions: {}` at top and minimal per job:
+  1. **Scan** (`contents: read`): build the image and run Trivy (HIGH and CRITICAL with a fix fail the release); nothing is pushed before this passes.
+  2. **Publish** (`packages: write`, `id-token: write`): buildx amd64 + arm64 with max-mode provenance, pushed to `ghcr.io/corytron/truenas-remote-mcp` as `vX.Y`, plus `latest` only for non-prereleases. Syft writes an SPDX SBOM, attached with `cosign attest`; the digest is signed with cosign keyless (GitHub OIDC). The signing identity is the `release.yml` workflow on a `v*` tag (README shows the verify command).
+  3. **Release** (`contents: write`): `gh release create --verify-tag --generate-notes` (`--prerelease` for tags with a suffix), notes carry the codename block and the image digest.
+- The GHCR package is public (D1); first publish creates it private, so the owner sets it public once.
 
 ### 9.4 Private data
 - No real hostnames, LAN or public addresses, keys, tokens, or names of the owner's apps or pools in any tracked file, issue, PR or commit. Placeholders: see the top of this file.
@@ -268,6 +270,7 @@ Any change on the NAS, the VPS or Cloudflare is proposed with its exact commands
 | D21 | Consent-phishing risk via the shared claude.ai client_id accepted by the owner (warning only, no pairing window); mitigated by the consent notice, the `/sessions` list and Revoke (§3.3) | 2026-12-12 |
 | D22 | MCP tool output shapes, error codes, link-down behaviour and the env/flag names are fixed in §5 and §7 (#6) | 2026-12-12 |
 | D23 | First passkey enrolled with a one-time setup code written once to stderr (15 min, hashed, per-IP rate-limited); further passkeys need a signed-in session plus a fresh assertion; passkeys listed, removable, resettable by CLI; owner sessions are a server-side set; login CSRF closed by a pre-auth cookie bound to the challenge | 2026-12-12 |
+| D24 | Image bases pinned by digest; CI scans in a separate "Image" job; release scans before it pushes; `latest` only for stable tags; GHCR package made public by the owner (§7, §9.3) | 2026-12-12 |
 
 ## 11. Open items
 - **O1:** the exact `client_id` URL claude.ai sends for custom connectors, and whether it sends RFC 8707 `resource`. Capture on first connect, then pin.
