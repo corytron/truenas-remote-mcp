@@ -1,11 +1,12 @@
 # truenas-remote-mcp
 
 [![CI](https://github.com/corytron/truenas-remote-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/corytron/truenas-remote-mcp/actions/workflows/ci.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/corytron/truenas-remote-mcp/badge)](https://scorecard.dev/viewer/?uri=github.com/corytron/truenas-remote-mcp)
 [![Latest release](https://img.shields.io/github/v/release/corytron/truenas-remote-mcp?include_prereleases)](https://github.com/corytron/truenas-remote-mcp/releases)
 [![License](https://img.shields.io/github/license/corytron/truenas-remote-mcp)](LICENSE)
 
 **Documents:** [Install guide](docs/install.md) · [Design contract](docs/design.md) ·
-[Current state](docs/status.md) · [Docs index](docs/README.md) ·
+[Changelog](CHANGELOG.md) · [Current state](docs/status.md) · [Docs index](docs/README.md) ·
 [Security policy](SECURITY.md) · [License](LICENSE) and [notice](NOTICE)
 
 A **remote MCP server for TrueNAS SCALE**: Claude (claude.ai custom connectors, scheduled Claude tasks, Claude Code) reads your NAS's alerts and pending app updates over the internet, safely. It runs as a TrueNAS custom app behind an HTTPS edge, with its own OAuth 2.1 sign-in protected by your passkey, and logs in to TrueNAS with a key that can only read alerts and apps.
@@ -47,7 +48,7 @@ No shell is needed: the whole install is done in web pages.
 
 ### Limits
 
-Read-only, one owner, one NAS. The claude.ai connector identity is not yet pinned (open item O1); the install guide covers what to do. Full list: [install guide, Limits](docs/install.md#14-limits).
+Read-only, one owner, one NAS. Full list: [install guide, Limits](docs/install.md#14-limits).
 
 ## Install
 

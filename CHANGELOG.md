@@ -9,6 +9,12 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ## Unreleased
 
+### Added
+- An install guide, `docs/install.md`: the whole install in the TrueNAS web
+  interface, without a shell, from the read-only user to connecting Claude,
+  with both edge options (Cloudflare Tunnel or your own proxy), updating,
+  uninstalling and a troubleshooting table. The README was rewritten (#31).
+
 ### Changed
 - The repository now has a changelog, contributing and security pages, issue
   forms, and a CI split into named jobs; release notes are written from this

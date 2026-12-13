@@ -98,14 +98,14 @@ The server logs in to TrueNAS with an **API key** (a long random string that act
 3. Under **Allow Access**, **clear SMB Access** (it is selected by default). Leave **WebShare Access**, **TrueNAS Access**, **Shell Access** and **SSH Access** cleared.
 4. Under **Authentication Settings**, select **Disable Password**. (It is greyed out while SMB Access is selected; clear that first.)
 5. Under **Additional Details**, type a **Full Name** such as `MCP reader (read-only)`. Leave **Create New Primary Group** selected: TrueNAS creates a group also named `mcp-reader`.
-6. If a **Shell** field is shown, choose **nologin**.
+6. In **Shell**, choose **nologin** (`/usr/sbin/nologin`).
 7. Click **Save**.
 
 You should now see `mcp-reader` in the users list.
 
 > **Important:** do not select **TrueNAS Access**. It gives the user one of the built-in administrator roles (even "Readonly Admin" can read every setting). The two narrow roles come from the privilege in Step 2.
 
-*Path and fields from the 25.10 docs (Users screen). Whether the Shell field offers nologin when Shell Access is cleared is not yet checked on a live system.*
+*Path and fields from the 25.10 docs (Users screen); the `nologin` shell was checked on a live 25.10 system.*
 
 <!-- screenshot: Credentials > Users > Add, with SMB Access cleared and Disable Password selected -->
 
@@ -120,7 +120,7 @@ You should now see `mcp-reader` in the users list.
 
 You should now see `mcp-read-alerts-apps` in the privileges list, with the group `mcp-reader` and the two roles.
 
-> **Important:** if the **Roles** list does not offer `ALERT_LIST_READ` and `APPS_READ`, stop here and open an issue. Do **not** pick **Readonly Admin** instead: it lets the key read the whole system. (The 25.10 docs say only the three administrator roles are "supported in the web UI"; the narrow roles were proven through the API, and the UI list has not yet been checked on a live system.)
+> **Important:** if the **Roles** list does not offer `ALERT_LIST_READ` and `APPS_READ`, do **not** pick **Readonly Admin** instead: it lets the key read the whole system. Use the [fallback in the web shell](#fallback-create-the-user-privilege-and-key-in-the-web-shell) below. (Both roles exist on 25.10 and were assigned through the API on a live system; whether the UI form lists them has not yet been checked. The 25.10 docs say only the three administrator roles are "supported in the web UI".)
 
 *Path from the 25.10 docs (Groups screens); the exact label of the group field differs between two 25.10 pages.*
 
@@ -139,6 +139,50 @@ You should now see the **API Key** dialog with a 64-character key and a **Copy t
 > **Important:** TrueNAS shows the key **only once**. Copy it now and keep it somewhere safe for Part 3 (a password manager is ideal). If you lose it, open the key's **Edit API Key** screen and use **Reset**, then put the new key in the app (Part 3, "Changing a value later").
 
 *Path from the 25.10 docs (Managing API Keys).*
+
+### Fallback: create the user, privilege and key in the web shell
+
+> **Important:** use this only if Step 2's **Roles** list does not offer the two roles. It does the same as Steps 1 to 3 through the TrueNAS API, from the shell built into the web interface (no SSH needed). Type each command on one line.
+
+1. Go to **System > Shell**. A terminal opens in the browser, logged in as your administrator. (If a command below answers `Not authorized`, put `sudo ` in front of it.)
+2. If you already did Step 1, skip to 4: the `mcp-reader` group exists. Otherwise create the group:
+
+   ```
+   midclt call group.create '{"name": "mcp-reader", "smb": false}'
+   ```
+
+   You should see a single number (the group's database id).
+3. Read the group's two numbers:
+
+   ```
+   midclt call group.query '[["name", "=", "mcp-reader"]]' '{"get": true, "select": ["id", "gid"]}'
+   ```
+
+   You should see something like `{"id": 45, "gid": 3001}`. Below, `ID` means the first number and `GID` the second.
+4. Create the privilege, with the group's **GID** (here `3001`):
+
+   ```
+   midclt call privilege.create '{"name": "mcp-read-alerts-apps", "local_groups": [3001], "ds_groups": [], "roles": ["ALERT_LIST_READ", "APPS_READ"], "web_shell": false}'
+   ```
+
+   You should see a JSON object with `"name": "mcp-read-alerts-apps"` and `"roles": ["ALERT_LIST_READ", "APPS_READ"]`.
+5. If you did not do Step 1, create the user, with the group's **ID** (here `45`):
+
+   ```
+   midclt call user.create '{"username": "mcp-reader", "full_name": "MCP reader (read-only)", "group_create": false, "group": 45, "groups": [], "password_disabled": true, "shell": "/usr/sbin/nologin", "smb": false, "home": "/var/empty", "ssh_password_enabled": false}'
+   ```
+
+   You should see a JSON object with `"username": "mcp-reader"`.
+6. Create the API key, expiring in two years:
+
+   ```
+   midclt call api_key.create "{\"name\": \"truenas-remote-mcp\", \"username\": \"mcp-reader\", \"expires_at\": {\"\$date\": $(( ($(date +%s) + 730*86400) * 1000 ))}}"
+   ```
+
+   You should see a JSON object whose `"key"` field holds the API key. Copy it now, as in Step 3: it is shown only once.
+7. Close the shell. Check the result in the UI: **Credentials > Groups > Privileges** lists `mcp-read-alerts-apps` with the two roles.
+
+*Payloads as used by the project's contract tests on a live 25.10 system (`tools/contract-setup`); the web-shell route itself has not yet been checked by the author.*
 
 ## Part 2. The dataset
 
@@ -228,6 +272,8 @@ networks:
 | `TRUENAS_MCP_NAS_API_KEY` | the key from Part 1, Step 3 | Stored in the app's configuration, which only TrueNAS administrators can see. The server never logs it and removes it from its environment once read. |
 | `TRUENAS_MCP_TRUSTED_PROXY_HEADER`, `TRUENAS_MCP_TRUSTED_PROXY_CIDRS` | empty for now | Filled in Part 5. |
 | `volumes` | `<dataset path>:/data` | The dataset from Part 2. |
+
+Optional lines you can add under `environment:` (§7): `TRUENAS_MCP_CLIENT_IDS` (extra OAuth client_id addresses, comma separated, for MCP clients other than claude.ai and Claude Code, which are built in), `TRUENAS_MCP_POLL_INTERVAL` (default `1m`), and `TRUENAS_MCP_NAS_API_KEY_FILE`, `TRUENAS_MCP_CURSOR_KEY_FILE`, `TRUENAS_MCP_SESSION_KEY_FILE` (secrets from files instead; not needed for a UI install).
 
 Leave the other lines as they are: they lock the container down (read-only filesystem, no Linux capabilities, a 128 MB memory cap, its own network; §7).
 
@@ -500,8 +546,6 @@ You should now see the **Connected apps** page with "No connected apps." and, un
 
 *The claude.ai click path is from Anthropic's help article, 2026-12-13.*
 
-> **Important (beta):** the exact identity claude.ai sends for custom connectors had not yet been captured when this release was made (open item O1 in the design). If step 4 shows **Authorization error** instead of the sign-in, see `oauth: client rejected` in [Troubleshooting](#12-troubleshooting).
-
 ### First test
 
 In a new chat, click **+** at the lower left, choose **Connectors**, and turn on the TrueNAS connector. Then ask:
@@ -626,8 +670,8 @@ Start with the app's log ([Reading the app's log](#reading-the-apps-log)). If th
 | Log, at start | `configuration error: TRUENAS_MCP_NAS_FINGERPRINT: truenas: fingerprint must be a SHA-256 in hex (32 bytes)` | The fingerprint is incomplete or has extra characters. Copy the whole value after `NAS certificate SHA-256 is` (64 hex characters, colons allowed), or leave it empty to see it again (Part 4). |
 | Log, at start | `configuration error: TRUENAS_MCP_NAS_API_KEY or TRUENAS_MCP_NAS_API_KEY_FILE is required` | The API key line is missing or empty. Paste the key from Part 1, Step 3. |
 | Log, at start | `configuration error: TRUENAS_MCP_CURSOR_KEY_FILE unset, internal key: create cursor_key: open /data/…: permission denied` (or `session_key`) | The app cannot write to the dataset. Check the `volumes` path is the dataset from Part 2, created with the **Apps** preset, and that the YAML still has `user: "568:568"`. If the parent dataset was made with the Generic preset, create the dataset again under an Apps-preset parent. |
-| Log, at start | `configuration error: TRUENAS_MCP_CURSOR_KEY_FILE unset, internal key: /data/cursor_key is group- or world-accessible (mode 0660); chmod 600 it or delete it to regenerate` | The generated key file has permissions other users could read. This should not happen with the Apps preset; please open an issue with the line. Without a shell, the way out is to delete the app's dataset and create it again (you lose the passkey and connections). |
-| Log, at start | `… internal key: /data/session_key is shorter than 48 bytes; delete it to regenerate` or `… is not a regular file` | The key file in the dataset is damaged. Same as the row above. |
+| Log, WARN | `… /data/cursor_key is group- or world-readable …` (or `session_key`) | The generated key file shows group read permission. Harmless on a dataset made with the **Apps** preset: its inherited ACL gives the `apps` group access, and only the app runs as that group. Nothing to do. On any other dataset, make sure no other user or app can read it. |
+| Log, at start | `… internal key: /data/session_key is shorter than 48 bytes; delete it to regenerate` or `… is not a regular file` | The key file in the dataset is damaged. Please open an issue with the line. The way back without a shell is to delete the app's dataset and create it again (Part 2); you lose the passkey and connections, and enrol and connect again. |
 | Log, at start | `configuration error: TRUENAS_MCP_TRUSTED_PROXY_HEADER requires TRUENAS_MCP_TRUSTED_PROXY_CIDRS` | You set the header but not the address it is believed from. Set both, or neither (Part 5). |
 | Log, at start | `configuration error: TRUENAS_MCP_TRUSTED_PROXY_CIDRS: netip.ParsePrefix("192.0.2.1"): no '/'` | Each address needs a size: `192.0.2.1/32`. Separate several with commas. |
 | Log, at start | `configuration error: TRUENAS_MCP_LOG_LEVEL must be debug, info, warn or error` | Fix the value; `info` is the default. |
@@ -650,7 +694,7 @@ Start with the app's log ([Reading the app's log](#reading-the-apps-log)). If th
 | Sign-in page | An error after **Create passkey** | The code was mistyped, already used, or older than 15 minutes, or the device declined to create the passkey. Restart the app and use the new code. |
 | Log, WARN | `passkey: credential enrolled` / `passkey: credential removed` / `oauth: owner removed a passkey` | A passkey was added or removed. Expected after your own changes; if not, check `/sessions` at once. |
 | Log, ERROR | `passkey: sign count regression; credential may be cloned, sign-in refused` | A passkey reported a counter lower than before, which can mean it was copied. Sign in with another passkey and remove that one on `/sessions`; if you have no other, use `passkey reset` (Part 9). |
-| Log, INFO | `oauth: client rejected` with `"client_id":"https://…"` | Claude (or another client) tried to connect with an identity not on the allowlist. In this beta the claude.ai identity is not yet pinned (O1). If the `client_id` is a `https://claude.ai/…` address and you just clicked **Connect**, add a line `TRUENAS_MCP_CLIENT_IDS: "<that address>"` to the environment, update, connect again, and please report the address in an issue so it can be built in. |
+| Log, INFO | `oauth: client rejected` with `"client_id":"https://…"` | A client tried to connect with an identity that is not on the allowlist, or with a callback that does not match. claude.ai and Claude Code are built in. For another MCP client, add its client_id address to `TRUENAS_MCP_CLIENT_IDS` (Part 3, optional lines). If it was not you, nothing to do: the attempt was refused. |
 | Log, WARN | `oauth: refresh token reuse; family revoked` | A renewal token was used twice. That can be a network retry, or a stolen token. The connection was ended for safety: reconnect Claude (Part 7) and look at `/sessions` for anything you do not recognise. |
 | Log, WARN | `oauth: authorization code replayed; family revoked` | An approval was presented twice; the connection it created was ended. Reconnect Claude. |
 | Log, ERROR | `oauth: …` with a database error (`oauth: store code`, `oauth: put grant`, `oauth: rotate refresh`, `oauth: purge`) | The dataset could not be written: full pool or a storage problem. Check the pool in **Storage**. |
@@ -677,6 +721,7 @@ Start with the app's log ([Reading the app's log](#reading-the-apps-log)). If th
 - **Opening `https://mcp.example.net/mcp` in a browser is refused.** Only Claude's servers may call it (Part 5), and even they need a token.
 - **The app's environment shows the API key in the TrueNAS edit screen.** TrueNAS keeps app settings in its configuration, visible to administrators only. The key can only read alerts and apps.
 - **A new setup code appears after every restart until you enrol.** Each start issues a fresh code; the old one stops working.
+- **The log warns that `cursor_key` or `session_key` is group-readable.** On an Apps-preset dataset the inherited ACL gives the `apps` group access; only this app runs as that group.
 - **TrueNAS shows no update badge for this app.** Its image is pinned by digest; you change it yourself (section 10).
 
 ## 14. Limits
@@ -686,7 +731,6 @@ Start with the app's log ([Reading the app's log](#reading-the-apps-log)). If th
 - **Two kinds of data:** alerts and app updates. Pools, disks, shares and snapshots are visible only as far as TrueNAS raises alerts about them.
 - **TrueNAS SCALE 25.10 or later.** Older versions and TrueNAS CORE are not supported.
 - **The API key expires** after the period you chose (two years recommended). Planned: a change-feed warning 30 days before; not in this beta. Note the date and replace the key in time.
-- **claude.ai's connector identity is not pinned yet** (O1): see `oauth: client rejected`.
 - **The edge allow list is only as current as you keep it** (D18). If Anthropic adds addresses, Claude fails until you update the rule.
 - **Anyone on your network can reach port 8920 on the NAS.** TrueNAS has no per-app firewall in the UI. The API still needs a token and the owner pages a passkey, but if you want to keep the port off your LAN, bind it to a VPN address (Path B).
 - **Changes reach Claude within about a minute** for alerts; app updates are checked by TrueNAS once a day, and reread by the app when that check finds something, plus every 6 hours.
