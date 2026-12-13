@@ -781,6 +781,7 @@ Start with the app's log ([Reading the app's log](#reading-the-apps-log)). If th
 - **The edge allow list is only as current as you keep it** (D18). If Anthropic adds addresses, Claude fails until you update the rule.
 - **Anyone on your network can reach port 8920 on the NAS.** TrueNAS has no per-app firewall in the UI. The API still needs a token and the owner pages a passkey, but if you want to keep the port off your LAN, bind it to a VPN address (Path B).
 - **Changes reach Claude within about a minute** for alerts; app updates are checked by TrueNAS once a day, and reread by the app when that check finds something, plus every 6 hours.
+- **A very short alert can be missed.** The app compares TrueNAS's state once a minute, so an alert that appears and clears within less than that may not be reported: 10 seconds long is caught about one time in six, 30 seconds one in two, a minute or more always. Claude's routine can run as rarely as every few weeks (the history is kept 30 days) without losing a change.
 - **Not tried:** Path A as a whole, the TrueNAS UI paths marked in this guide, Traefik and nginx.
 
 ## Glossary
