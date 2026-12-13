@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/assets/logo.svg" alt="truenas-remote-mcp" width="290" height="40"></p>
+
 # truenas-remote-mcp
 
 [![CI](https://github.com/corytron/truenas-remote-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/corytron/truenas-remote-mcp/actions/workflows/ci.yml)

@@ -1,0 +1,59 @@
+{{define "title"}}{{if eq .Mode "setup"}}Set up your passkey{{else if eq .Mode "add"}}Add a passkey{{else}}Sign in{{end}}{{end}}
+{{define "main"}}{{with .Page}}{{if eq .Mode "setup"}}<main id="app" class="auth" data-mode="{{.Mode}}" data-return="{{.ReturnTo}}" data-csrf="{{.CSRF}}"><div class="auth-grid wide"><section class="card" aria-labelledby="h">
+<div class="hero"><div class="hero-mark"><svg class="ico" aria-hidden="true"><use href="#i-key"/></svg></div>
+<h1 id="h">Set up your passkey</h1>
+<p class="lede">No passkey is enrolled yet. Enter the one-time setup code from this server's log. <strong>The code is used once, to create your passkey; after that you sign in with the passkey alone.</strong></p></div>
+<div class="duo" aria-hidden="true"><div><svg class="ico" aria-hidden="true"><use href="#i-code"/></svg><span><b>Setup code</b>once, from the log</span></div><svg class="ico" aria-hidden="true"><use href="#i-chevron"/></svg><div><svg class="ico" aria-hidden="true"><use href="#i-key"/></svg><span><b>Passkey</b>every sign-in after</span></div></div>
+<hr class="sep">
+<div class="stack">
+<div><label for="code">Setup code</label>
+<input id="code" class="code-input" name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="19" placeholder="ABCD-EFGH-IJKL-MNOP" aria-describedby="code-hint">
+<p class="hint" id="code-hint">16 letters and digits from the log; dashes are optional.</p>
+<p class="hint ok" id="code-hint-qr" hidden><svg class="ico ico-sm" aria-hidden="true"><use href="#i-check"/></svg>Code filled in from the QR. Check it matches the log.</p></div>
+<button id="go" class="btn btn-primary btn-lg btn-block" type="button"><svg class="ico" aria-hidden="true"><use href="#i-key"/></svg>Create passkey</button>
+<p id="status" class="status" role="status" aria-live="polite"></p>
+</div></section><aside class="card aside" id="aside-qr" aria-labelledby="qh">
+<div class="qr-wrap">
+<div class="qr qr-ill" aria-hidden="true"><svg class="ico" aria-hidden="true"><use href="#i-phone"/></svg><svg class="ico qr-glyph" aria-hidden="true"><use href="#i-qr"/></svg></div>
+<div class="qr-text"><span class="badge b-info"><svg class="ico" aria-hidden="true"><use href="#i-phone"/></svg>On your phone</span>
+<h2 id="qh">Setting up on your phone?</h2>
+<p>Scan the QR code in the app's log.</p></div></div>
+<hr class="sep">
+<div class="qr-text">
+<p>Next to the setup code, the log prints a QR code and a link. Either opens this page with the code filled in. The code rides in the link's <code>#fragment</code>, so it never reaches a proxy.</p>
+<div class="term" aria-label="Example log lines">setup code: <b>ABCD-EFGH-IJKL-MNOP</b>
+or open https://{{$.Site.Host}}/
+  sessions#code=ABCD-…
+[QR code]</div>
+<p class="hint"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-info"/></svg>The picture is an illustration: scan the QR in the log, not this page. If the log doesn't draw the QR well, open the link instead.</p>
+</div></aside><aside class="card aside" id="aside-next" aria-labelledby="nh" hidden>
+<div class="qr-text"><span class="badge b-ok"><svg class="ico" aria-hidden="true"><use href="#i-qr"/></svg>Opened from the QR</span><h2 id="nh">What happens next</h2></div>
+<hr class="sep">
+<ol class="steps"><li><span>Tap <strong>Create passkey</strong>.</span></li><li><span>Your phone asks for your fingerprint, face or screen lock.</span></li><li><span>You're signed in. Next time, choose <strong>Sign in with a passkey</strong>.</span></li></ol>
+<hr class="sep">
+<p class="hint"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-lock"/></svg>The code works once. It is burned when the passkey is saved.</p>
+</aside></div></main>
+{{else if eq .Mode "add"}}<main id="app" class="auth" data-mode="{{.Mode}}" data-return="{{.ReturnTo}}" data-csrf="{{.CSRF}}"><div class="auth-grid mid">
+<section class="card" aria-labelledby="h">
+<div class="hero"><div class="hero-mark"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg></div><h1 id="h">Add a passkey</h1>
+<p class="lede">First confirm with a passkey you already have, then create the new one.</p></div>
+<div class="options" role="list">
+<div class="option" role="listitem"><svg class="ico" aria-hidden="true"><use href="#i-laptop"/></svg><b>This device</b><small>Saved in this browser or its password manager, synced if your account syncs passkeys.</small></div>
+<div class="option" role="listitem"><span class="row"><svg class="ico" aria-hidden="true"><use href="#i-phone"/></svg><svg class="ico" aria-hidden="true"><use href="#i-usbkey"/></svg></span><b>Phone / security key</b><small>A phone nearby, or a USB or NFC key. The browser shows its own QR.</small></div>
+</div>
+<div class="callout info"><svg class="ico" aria-hidden="true"><use href="#i-qr"/></svg><p>Want this passkey on your phone or a security key? Click <strong>Create passkey</strong>, then choose <kbd>Use a phone or tablet</kbd> or <kbd>Security key</kbd> in your browser's prompt — the browser shows its own QR.</p></div>
+<div class="stack">
+<button id="go" class="btn btn-primary btn-lg btn-block" type="button"><svg class="ico" aria-hidden="true"><use href="#i-key"/></svg>Create passkey</button>
+<p id="status" class="status" role="status" aria-live="polite"></p>
+<a class="btn btn-ghost" href="/sessions"><svg class="ico" aria-hidden="true"><use href="#i-back"/></svg>Back to Connected apps</a></div>
+</section></div></main>
+{{else}}<main id="app" class="auth" data-mode="{{.Mode}}" data-return="{{.ReturnTo}}" data-csrf="{{.CSRF}}"><div class="auth-grid">
+<section class="card" aria-labelledby="h">
+<div class="hero"><div class="hero-mark"><svg class="ico" aria-hidden="true"><use href="#i-lock"/></svg></div><h1 id="h">Sign in</h1>
+<p class="lede">Use the passkey you saved for this server. Your browser asks for your fingerprint, face, screen lock or security key; no password is typed or sent.</p></div>
+<div class="stack"><button id="go" class="btn btn-primary btn-lg btn-block" type="button"><svg class="ico" aria-hidden="true"><use href="#i-key"/></svg>Sign in with a passkey</button>
+<p id="status" class="status" role="status" aria-live="polite"></p></div>
+<hr class="sep">
+<p class="hint"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-info"/></svg>Lost every passkey? The README's recovery steps print a new setup code.</p>
+</section></div></main>
+{{end}}{{end}}{{end}}
