@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/corytron/truenas-remote-mcp/internal/config"
+	"github.com/corytron/truenas-remote-mcp/internal/datafmt"
+	"github.com/corytron/truenas-remote-mcp/internal/oauth"
 	"github.com/corytron/truenas-remote-mcp/test/fake"
 )
 
@@ -49,10 +51,40 @@ func TestAdminCommands(t *testing.T) {
 	dir := t.TempDir()
 	getenv := func(string) string { return dir }
 	var out, errOut strings.Builder
+	db := filepath.Join(dir, "oauth.db")
+	// A missing file: nothing to do, exit 1, and the file is not created.
+	for _, args := range [][]string{{"revoke", "--all"}, {"passkey", "reset"}} {
+		errOut.Reset()
+		if handled, code := adminCommand(args, getenv, &out, &errOut); !handled || code != 1 || !strings.Contains(errOut.String(), "nothing to") {
+			t.Fatalf("%v on a missing file: handled=%v code=%d %q", args, handled, code, errOut.String())
+		}
+		if _, err := os.Stat(db); !os.IsNotExist(err) {
+			t.Fatalf("%v created oauth.db", args)
+		}
+	}
+	st, err := oauth.OpenBoltStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
 	for _, args := range [][]string{{"revoke", "--all"}, {"passkey", "reset"}} {
 		if handled, code := adminCommand(args, getenv, &out, &errOut); !handled || code != 0 {
 			t.Fatalf("%v: handled=%v code=%d %s", args, handled, code, errOut.String())
 		}
+	}
+	// Data from a newer format: refused, file unchanged.
+	if err := datafmt.Stamp(db, datafmt.Meta{Format: datafmt.Current + 1, App: "v99"}); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(db)
+	for _, args := range [][]string{{"revoke", "--all"}, {"passkey", "reset"}} {
+		errOut.Reset()
+		if _, code := adminCommand(args, getenv, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "this build reads up to") {
+			t.Fatalf("%v on newer data: code=%d %q", args, code, errOut.String())
+		}
+	}
+	if after, _ := os.ReadFile(db); string(after) != string(before) {
+		t.Fatal("an admin command wrote to newer data")
 	}
 	if handled, _ := adminCommand([]string{"healthcheck"}, getenv, &out, &errOut); handled {
 		t.Fatal("healthcheck must not be an admin command")

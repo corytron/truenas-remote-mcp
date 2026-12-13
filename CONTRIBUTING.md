@@ -42,6 +42,9 @@ conditions. No contributor agreement is needed. Signing off your commits
 - **Security-sensitive code** (`internal/oauth`, `internal/passkey`,
   `internal/session`, the edge config in `deploy/`) gets a security review in
   its pull request; fix what the review finds as blocking or major.
+- **Stored data has a format version** (design §7.1). A change to what is
+  stored, or how, raises `datafmt.Current`, adds a migration step and a test,
+  and adds a CHANGELOG line; the upgrade test must stay green.
 - **The change tracker has two implementations** (Go and the GPU simulation
   in `sim/`). Change both in the same pull request and keep the shared
   fixture passing.
@@ -65,9 +68,10 @@ tools/check.sh go           # one part: secrets | go | workflows | changelog
 | `go` | `gofmt`, `go vet`, `go test`, a short fuzz run, staticcheck, `govulncheck` |
 | `workflows` | `actionlint` over `.github/workflows/` |
 | `changelog` | `go run ./tools/changelog check`: the format of `CHANGELOG.md` and the codename files |
+| `upgrade` | `tools/upgrade-test.sh`: the latest release's image writes data, this tree's build must read it (needs Docker and `gh`) |
 
 CI runs the same script in jobs named **Go checks**, **Secrets and private
-data**, **Workflow lint** and **Image** (a container build and a Trivy scan),
+data**, **Workflow lint**, **Upgrade test** and **Image** (a container build and a Trivy scan),
 and a final **Checks** job that is green only when all of them are. gitleaks
 and actionlint are release binaries you install yourself; `tools/check.sh`
 says which one is missing. Every action in a workflow is pinned to a full

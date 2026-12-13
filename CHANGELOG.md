@@ -10,6 +10,10 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 ## Unreleased
 
 ### Added
+- Stored data now carries a format version. Data from earlier releases is recognised and
+  stamped on first start, a future release that changes the format migrates it on first start,
+  and starting an older build on newer data is refused with a clear message instead of
+  misreading it. Every change is now tested against an upgrade from the latest release (#55).
 - `update_app` (opt-in): Claude can update an out-of-date app, after a preview, when
   `TRUENAS_MCP_ENABLE_APP_UPDATES=true`. It needs the new `truenas:apps:update` scope
   (reconnect the connector once and tick the new, unticked-by-default "Update installed
