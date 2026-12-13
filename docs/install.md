@@ -552,7 +552,11 @@ There are two different things in this part. Do not mix them up:
    `passkey: no passkey enrolled. One-time setup code (valid 15m0s): ABCD-EFGH-IJKL-MNOP`
 
    The 15 minutes start at that restart, so carry on straight away. Every restart prints a new code while no passkey exists.
+
+   Under it the log prints a link, `passkey: or open https://mcp.example.net/sessions#code=ABCD-EFGH-IJKL-MNOP`, and a QR code of the same link drawn in block characters.
 2. **On the device that should hold the passkey** (your phone or computer), open `https://mcp.example.net/sessions` in its normal browser (Safari, Chrome, Edge, Firefox).
+
+   **Shortcut for a phone:** scan the QR code in the log with the phone's camera instead. It opens the same page with the code already filled in ("Code filled in from the QR"); check that it matches the log and go on to the **Create passkey** click in step 3. If the QR looks broken in the log viewer (gaps between the rows, for example), open the plain link instead: it does the same thing. The code travels after the `#` in the link, which browsers never send to a server, and the page removes it from the address bar at once.
 
    You should now see **Set up your passkey** and "No passkey is enrolled yet. Enter the one-time setup code from this server's log."
 3. **Type the code into that page** and click **Create passkey**.
@@ -564,7 +568,7 @@ Enrolment is now closed: the setup code stops working, and no new code is printe
 
 *Checked on a live system by a tester (Mac, Safari, Apple Passwords).*
 
-<!-- screenshot: the Set up your passkey page -->
+![The Set up your passkey page, as a phone shows it](assets/setup-page.png)
 
 ### Add a second passkey (recommended)
 

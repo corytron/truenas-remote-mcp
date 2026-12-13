@@ -30,6 +30,7 @@ import (
 	"github.com/corytron/truenas-remote-mcp/internal/passkey"
 	"github.com/corytron/truenas-remote-mcp/internal/session"
 	"github.com/corytron/truenas-remote-mcp/internal/truenas"
+	"github.com/corytron/truenas-remote-mcp/internal/web"
 )
 
 // version, commit and date are set at build time
@@ -126,7 +127,7 @@ func healthcheck(listen string) int {
 // or, with --dev-insecure-owner (loopback only, enforced by config.Load), a
 // stand-in that signs the caller in. sm must already have its server-side
 // store set. clientIP is the oauth rate limiter's client-IP rule (late bound).
-func ownerParts(cfg config.Config, sm *session.Manager, db *bolt.DB, clientIP func(*http.Request) string, log *slog.Logger) (oauth.OwnerAuthenticator, error) {
+func ownerParts(cfg config.Config, sm *session.Manager, db *bolt.DB, clientIP func(*http.Request) string, site *web.Site, log *slog.Logger) (oauth.OwnerAuthenticator, error) {
 	if cfg.DevInsecureOwner {
 		log.Warn("DEV INSECURE OWNER: anyone who reaches this listener is the owner; loopback only")
 		return devOwner{sm: sm}, nil
@@ -135,7 +136,7 @@ func ownerParts(cfg config.Config, sm *session.Manager, db *bolt.DB, clientIP fu
 	if err != nil || u.Hostname() == "" {
 		return nil, fmt.Errorf("public URL: %q", cfg.PublicURL)
 	}
-	return passkey.New(passkey.Config{RPID: u.Hostname(), Origin: cfg.PublicURL, Sessions: sm, Log: log, ClientIP: clientIP}, db)
+	return passkey.New(passkey.Config{RPID: u.Hostname(), Origin: cfg.PublicURL, Sessions: sm, Log: log, ClientIP: clientIP, Site: site}, db)
 }
 
 // devOwner signs every caller in. It exists only behind --dev-insecure-owner.
@@ -182,8 +183,14 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		return fmt.Errorf("session store: %w", err)
 	}
 	sm.SetStore(ss)
+	// The owner pages' layout and status strip (design §3.4): only what the
+	// server already knows.
+	site := &web.Site{Version: version, AppUpdates: cfg.AppUpdates, NAS: func() bool { return tn.Status().Connected }}
+	if u, err := url.Parse(cfg.PublicURL); err == nil {
+		site.Host = u.Hostname()
+	}
 	var as *oauth.Server
-	owner, err := ownerParts(cfg, sm, ostore.DB(), func(r *http.Request) string { return as.RateLimiter().ClientIP(r) }, log)
+	owner, err := ownerParts(cfg, sm, ostore.DB(), func(r *http.Request) string { return as.RateLimiter().ClientIP(r) }, site, log)
 	if err != nil {
 		return err
 	}
@@ -202,7 +209,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	}
 	as, err = oauth.New(oauth.Config{
 		Issuer: cfg.Issuer(), Resource: cfg.Resource(), Scopes: scopes, Store: ostore, Owner: owner, Sessions: sm,
-		CIMD: oauth.CIMDConfig{Clients: clients}, TrustedProxyHeader: cfg.ProxyHeader, TrustedProxyCIDRs: cfg.ProxyCIDRs, Log: log,
+		CIMD: oauth.CIMDConfig{Clients: clients}, TrustedProxyHeader: cfg.ProxyHeader, TrustedProxyCIDRs: cfg.ProxyCIDRs, Log: log, Site: site,
 	})
 	if err != nil {
 		return fmt.Errorf("oauth: %w", err)
@@ -221,6 +228,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"status":"ok"}`)
 	})
+	for _, p := range web.AssetPaths() {
+		mux.Handle(p, web.AssetHandler())
+	}
 	ah := as.Handler()
 	for _, p := range []string{"/.well-known/", "/authorize", "/consent", "/login/", "/sessions", "/sessions/", "/token", "/revoke"} {
 		mux.Handle(p, ah)

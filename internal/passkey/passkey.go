@@ -36,6 +36,9 @@ import (
 	"github.com/go-webauthn/webauthn/webauthn"
 	bolt "go.etcd.io/bbolt"
 
+	"github.com/corytron/truenas-remote-mcp/internal/termqr"
+	"github.com/corytron/truenas-remote-mcp/internal/web"
+
 	"github.com/corytron/truenas-remote-mcp/internal/oauth"
 	"github.com/corytron/truenas-remote-mcp/internal/session"
 )
@@ -86,6 +89,9 @@ type Config struct {
 	// CodeOut receives the one-time setup code as plain text (default
 	// os.Stderr). It is deliberately not a structured log field.
 	CodeOut io.Writer
+	// Site is the shared page layout's data (version, host); nil renders a
+	// plain layout.
+	Site *web.Site
 	// ClientIP returns the client IP for per-IP quotas (wire the oauth rate
 	// limiter's ClientIP); default is the TCP peer.
 	ClientIP func(*http.Request) string
@@ -357,6 +363,7 @@ func (a *Authenticator) IssueSetupCode() (string, error) {
 		return "", err
 	}
 	fmt.Fprintf(a.cfg.CodeOut, "passkey: no passkey enrolled. One-time setup code (valid %s): %s\n", a.cfg.SetupTTL, code)
+	a.printSetupLink(code)
 	a.log.Warn("passkey: no passkey enrolled; a one-time setup code was written to stderr")
 	return code, nil
 }
@@ -817,4 +824,25 @@ func (a *Authenticator) handleRegisterFinish(w http.ResponseWriter, r *http.Requ
 		}
 	}
 	writeJSON(w, map[string]string{"next": c.returnTo})
+}
+
+// SetupLink is the link the log offers next to the setup code: the
+// /sessions page with the code in the fragment, which browsers never send
+// to a server, proxy or access log (design §3.5, flow A).
+func SetupLink(origin, code string) string {
+	return strings.TrimRight(origin, "/") + "/sessions#code=" + code
+}
+
+// printSetupLink writes the setup link and a terminal QR of it to CodeOut,
+// after the plain code line. The QR is drawn for a dark log viewer; the
+// plain link works where it does not render.
+func (a *Authenticator) printSetupLink(code string) {
+	link := SetupLink(a.cfg.Origin, code)
+	fmt.Fprintf(a.cfg.CodeOut, "passkey: or open %s\n", link)
+	q, err := termqr.Render(link)
+	if err != nil {
+		a.log.Warn("passkey: setup QR not drawn", "err", err)
+		return
+	}
+	fmt.Fprintf(a.cfg.CodeOut, "passkey: or scan this QR with your phone (same link):\n%s", q)
 }
