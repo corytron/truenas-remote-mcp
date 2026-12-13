@@ -1,26 +1,93 @@
 # truenas-remote-mcp
 
-A **remote MCP server for TrueNAS SCALE** that cloud assistants such as claude.ai custom connectors, scheduled Claude routines and Claude Code can reach safely over the internet.
+[![CI](https://github.com/corytron/truenas-remote-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/corytron/truenas-remote-mcp/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/corytron/truenas-remote-mcp?include_prereleases)](https://github.com/corytron/truenas-remote-mcp/releases)
+[![License](https://img.shields.io/github/license/corytron/truenas-remote-mcp)](LICENSE)
 
-Most TrueNAS MCP servers run locally over stdio. This one is designed to sit on the public internet behind OAuth 2.1:
-- you sign in with a **passkey**
-- refresh tokens rotate, and you can revoke any login
-- it runs in a locked-down container with a TrueNAS API key that can only read what it needs
+**Documents:** [Install guide](docs/install.md) · [Design contract](docs/design.md) ·
+[Current state](docs/status.md) · [Docs index](docs/README.md) ·
+[Security policy](SECURITY.md) · [License](LICENSE) and [notice](NOTICE)
 
-> **Status: design stage.** Nothing is released yet. The contract is [docs/design.md](docs/design.md), and current state is in [docs/status.md](docs/status.md).
+A **remote MCP server for TrueNAS SCALE**: Claude (claude.ai custom connectors, scheduled Claude tasks, Claude Code) reads your NAS's alerts and pending app updates over the internet, safely. It runs as a TrueNAS custom app behind an HTTPS edge, with its own OAuth 2.1 sign-in protected by your passkey, and logs in to TrueNAS with a key that can only read alerts and apps.
 
-## What v1 does (read-only)
+An independent personal project, offered as is. It is not affiliated with, endorsed by or supported by iXsystems (TrueNAS) or Anthropic (Claude); see [License and trademarks](#license-and-trademarks). To try it: [what you need](#what-you-need), then the [install guide](docs/install.md).
+
+## What it does
+
+Most TrueNAS MCP servers run on your own computer over stdio. This one sits on the public internet, so a cloud assistant can reach it:
+
 - **Alerts:** every current TrueNAS alert, with its level explained (INFO … EMERGENCY, ranked 1–7).
 - **App updates:** installed apps with a new catalog version or a newer container image.
-- **Change feed:** `get_changes(cursor)` returns only what is new or resolved since the last call, so a scheduled assistant messages you only when something changed.
+- **Change feed:** `get_changes(cursor)` returns only what is new or resolved since the last call, so a scheduled assistant tells you only when something changed.
 
-There are no write, shell, start/stop or upgrade tools in v1. Read-write tools may come later, each with its own narrower credential.
+And what keeps it safe:
 
-## How it's reached
-`MCP client → Cloudflare (WAF, Authenticated Origin Pulls) → reverse proxy → tunnel → container on TrueNAS → TrueNAS API (read-only roles)`. The details and every decision behind them are in [docs/design.md](docs/design.md).
+- **Read-only.** The TrueNAS user has a privilege with only `ALERT_LIST_READ` and `APPS_READ`. No write, shell, start/stop or upgrade tools.
+- **You sign in with a passkey;** no passwords. Claude gets short-lived tokens you can revoke on a `/sessions` page.
+- **The API paths answer only Anthropic's published addresses** at the edge.
+- **A locked-down container:** distroless, non-root, read-only filesystem, no capabilities, 128 MB, signed images pinned by digest.
 
-## Documents
-[Design contract](docs/design.md) · [Status](docs/status.md) · [Docs index](docs/README.md) · [Security policy](SECURITY.md)
+```
+Claude ──HTTPS──> edge (Cloudflare Tunnel or your proxy) ──> app on TrueNAS ──> TrueNAS API (read-only)
+```
 
-## License
-Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). TrueNAS is a trademark of iXsystems, Inc. This is an independent community project, not affiliated with iXsystems or Anthropic.
+## Status and compatibility
+
+**Beta** (1.0 prereleases). The full flow is built and tested against a fake TrueNAS and a real TrueNAS 25.10 VM; the install guide is being checked by its first tester. See [docs/status.md](docs/status.md).
+
+### What you need
+
+- TrueNAS SCALE **25.10 or later** (the read-only roles were proven on 25.10.8)
+- a domain name you control
+- an edge: a free Cloudflare account (Cloudflare Tunnel), or your own reverse proxy on a VPS or router
+- a device that holds a passkey (phone, laptop, or security key)
+- a claude.ai plan with custom connectors
+
+No shell is needed: the whole install is done in web pages.
+
+### Limits
+
+Read-only, one owner, one NAS. The claude.ai connector identity is not yet pinned (open item O1); the install guide covers what to do. Full list: [install guide, Limits](docs/install.md#14-limits).
+
+## Install
+
+Follow **[docs/install.md](docs/install.md)**. In short:
+
+1. In TrueNAS, create a user `mcp-reader` with no password, a privilege with only `ALERT_LIST_READ` + `APPS_READ`, and an API key for it.
+2. Create a dataset with the **Apps** preset.
+3. **Apps > Discover Apps > Custom App ⋮ > Install via YAML**: paste the guide's YAML with your image digest, addresses and key.
+4. Read the NAS certificate fingerprint from the app's log, check it in your browser, paste it in.
+5. Give the app a public HTTPS name (Cloudflare Tunnel or your proxy), with the API paths limited to Anthropic's addresses.
+6. Enrol your passkey with the one-time code from the log, then add `https://mcp.example.net/mcp` as a custom connector in claude.ai.
+
+Images: `ghcr.io/corytron/truenas-remote-mcp`, `linux/amd64` and `linux/arm64`, signed with cosign. Each release's notes give the tag and digest.
+
+## Updating
+
+Check the release notes, optionally verify the signature, then edit the app and change the image tag **and** digest. Your passkey and connections are kept in the dataset. Details and rollback: [install guide, Updating](docs/install.md#10-updating).
+
+```
+cosign verify ghcr.io/corytron/truenas-remote-mcp@sha256:<digest> \
+  --certificate-identity-regexp '^https://github.com/corytron/truenas-remote-mcp/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+## Use it
+
+Turn the connector on in a chat and ask, for example, "Are there any alerts on my NAS at WARNING or above?" or "Which of my apps have updates?". The tools are `list_alerts`, `list_app_updates` and `get_changes`; see [install guide, Using it](docs/install.md#part-8-using-it). Manage connections and passkeys at `https://<your host>/sessions`.
+
+## Help and security
+
+- **Troubleshooting:** every log message and what to do: [install guide, Troubleshooting](docs/install.md#12-troubleshooting).
+- **Reporting a problem:** open an [issue](https://github.com/corytron/truenas-remote-mcp/issues). Never paste your API key, setup code, fingerprint-plus-address, or real hostnames.
+- **Security:** report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+
+## Contributing
+
+The project is spec-driven: [docs/design.md](docs/design.md) is the contract, and every change cites its section. Work goes issue → branch → pull request. `tools/check.sh` runs the same checks as CI (private-data scan, gitleaks, gofmt, vet, staticcheck, govulncheck, tests). Build from source with Go (the version in `go.mod`) or `docker build .`.
+
+## License and trademarks
+
+Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+TrueNAS is a trademark of iXsystems, Inc. Claude and Anthropic are trademarks of Anthropic, PBC. Cloudflare is a trademark of Cloudflare, Inc. This is an independent community project, not affiliated with, endorsed by or supported by iXsystems or Anthropic.
