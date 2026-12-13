@@ -14,6 +14,10 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
   many addresses: when it is full it forgets only addresses that have fully
   recovered, and new addresses share one bucket meanwhile. A full limiter also
   no longer costs CPU on every new address (#45).
+- Two refresh-token edge cases are closed: an old refresh token presented after a
+  restart with the clock stepped back now revokes the connection instead of
+  starting a second one, and a revoked connection's last refresh can no longer be
+  replayed within its 10-second grace window (#50).
 
 ### Changed
 - The install guide's passkey part is rewritten after the tester run. It explains the

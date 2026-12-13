@@ -119,6 +119,7 @@ type Server struct {
 // persisted; the plaintext is zeroed when it expires.
 type graceEntry struct {
 	clientID string
+	familyID string
 	resp     tokenBytes
 	expires  time.Time
 	uses     int
@@ -690,6 +691,11 @@ func (s *Server) grantRefresh(p map[string]string, ip string) (*tokenResponse, *
 			if p["client_id"] != g.clientID {
 				return nil, bad
 			}
+			if _, live := s.family(g.familyID); !live { // revoked since (#50)
+				g.zero()
+				delete(s.grace, oldHash)
+				return nil, bad
+			}
 			g.uses++
 			return &tokenResponse{AccessToken: string(g.resp.access), TokenType: "Bearer",
 				ExpiresIn: g.resp.expiresIn, RefreshToken: string(g.resp.refresh), Scope: string(g.resp.scope)}, nil
@@ -737,7 +743,7 @@ func (s *Server) grantRefresh(p map[string]string, ip string) (*tokenResponse, *
 	}
 	switch res {
 	case RotateOK:
-		g := &graceEntry{clientID: fam.ClientID, expires: s.cfg.Now().Add(s.cfg.RefreshGrace),
+		g := &graceEntry{clientID: fam.ClientID, familyID: fam.ID, expires: s.cfg.Now().Add(s.cfg.RefreshGrace),
 			resp: tokenBytes{access: []byte(resp.AccessToken), refresh: []byte(resp.RefreshToken),
 				scope: []byte(resp.Scope), expiresIn: resp.ExpiresIn}}
 		s.grace[oldHash] = g
