@@ -22,6 +22,7 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
   signing in works later. Part 3 now points at the newest image tag and explains
   the web interface port. A new section covers setting up a scheduled Claude
   routine. Two troubleshooting rows and a glossary entry were added (#40).
+- The install guide's Limits now says an alert that appears and clears within less than the poll interval (default 1 minute) may not be reported (#44).
 
 ### Fixed
 - The install guide's Part 1 now matches TrueNAS 25.10, after the first tester run: the
