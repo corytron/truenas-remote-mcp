@@ -83,7 +83,8 @@ func (noOwner) Finish(http.ResponseWriter, *http.Request) (string, error) {
 }
 func (noOwner) SignedIn(*http.Request) (session.Session, bool) { return session.Session{}, false }
 
-func newAuth(t *testing.T) authEnv {
+// newAuthScopes builds the test authorization server with the given advertised scopes (nil = default).
+func newAuthScopes(t *testing.T, scopes []string) authEnv {
 	t.Helper()
 	sm, err := session.NewManager([]byte(strings.Repeat("k", 32)), time.Hour)
 	if err != nil {
@@ -91,7 +92,7 @@ func newAuth(t *testing.T) authEnv {
 	}
 	sm.SetStore(session.NewMemStore())
 	ms := oauth.NewMemStore()
-	as, err := oauth.New(oauth.Config{Issuer: issuer, Resource: resource, Store: ms, Owner: noOwner{}, Sessions: sm,
+	as, err := oauth.New(oauth.Config{Issuer: issuer, Resource: resource, Scopes: scopes, Store: ms, Owner: noOwner{}, Sessions: sm,
 		CIMD: oauth.CIMDConfig{Clients: oauth.DefaultClients()}})
 	if err != nil {
 		t.Fatal(err)
@@ -125,10 +126,17 @@ type rig struct {
 
 func newRig(t *testing.T, src Source, j Journal, mod func(*Options)) *rig {
 	t.Helper()
-	a := newAuth(t)
-	o := Options{Source: src, Journal: j, Verify: a.as.Verify, Resource: resource, Version: "test"}
+	o := Options{Source: src, Journal: j, Resource: resource, Version: "test"}
 	if mod != nil {
 		mod(&o)
+	}
+	var scopes []string
+	if o.Updater != nil {
+		scopes = oauth.AppUpdateScopes
+	}
+	a := newAuthScopes(t, scopes)
+	if o.Verify == nil {
+		o.Verify = a.as.Verify
 	}
 	h, err := Handler(o)
 	if err != nil {

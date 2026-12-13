@@ -52,7 +52,7 @@ func TestLoadDefaultsAndDerived(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Listen != ":8080" || c.NASUser != "mcp-reader" || c.DataDir != "/data" || c.PollInterval.String() != "1m0s" {
+	if c.Listen != ":8080" || c.NASUser != "truenas-mcp" || c.AppUpdates || c.DataDir != "/data" || c.PollInterval.String() != "1m0s" {
 		t.Errorf("defaults: %+v", c)
 	}
 	if c.Issuer() != "https://mcp.example.net" || c.Resource() != "https://mcp.example.net/mcp" {
@@ -63,11 +63,21 @@ func TestLoadDefaultsAndDerived(t *testing.T) {
 	}
 }
 
+func TestLoadAppUpdates(t *testing.T) {
+	m := base()
+	m[EnvAppUpdates] = "true"
+	c, err := Load(nil, env(m), files(secrets), stat600)
+	if err != nil || !c.AppUpdates {
+		t.Fatalf("AppUpdates = %v, err %v", c.AppUpdates, err)
+	}
+}
+
 func TestLoadErrors(t *testing.T) {
 	cases := map[string]func(map[string]string){
 		"missing public url": func(m map[string]string) { delete(m, EnvPublicURL) },
 		"http public url":    func(m map[string]string) { m[EnvPublicURL] = "http://mcp.example.net" },
 		"path in public url": func(m map[string]string) { m[EnvPublicURL] = "https://mcp.example.net/x" },
+		"bad app updates":    func(m map[string]string) { m[EnvAppUpdates] = "yes" },
 		"ws not wss":         func(m map[string]string) { m[EnvNASURL] = "ws://192.0.2.8/api/current" },
 		"bad fingerprint":    func(m map[string]string) { m[EnvNASFingerprint] = "aa:bb" },
 		"no api key":         func(m map[string]string) { delete(m, EnvNASKeyFile) },

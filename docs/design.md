@@ -8,9 +8,10 @@ Placeholders (the repository is public): public hostname `mcp.example.net`, zone
 
 A **remote MCP server for TrueNAS SCALE** that cloud MCP clients (claude.ai custom connectors, scheduled Claude routines, Claude Code) can reach over the internet, safely. That is the difference from the many local, stdio-based TrueNAS MCP servers.
 
-- **v1 is read-only:** TrueNAS alerts, and installed apps with available updates, plus a change feed so a scheduled assistant reports only what is new.
-- **Later:** read-write tools, each behind its own narrower credential and an explicit decision in this contract (§11).
-- **Non-goals for v1:** shell access, starting, stopping or upgrading apps, dismissing alerts, multi-user, multi-NAS.
+- **v1 reads** TrueNAS alerts, and installed apps with available updates, plus a change feed so a scheduled assistant reports only what is new.
+- **v1 can update out-of-date apps when the owner enables it** (`update_app`, §5; D27). This is the only write. It uses the same key, upgraded to `APPS_WRITE`: an accepted risk (D27).
+- **Later:** further write tools, each behind an explicit decision in this contract (§11).
+- **Non-goals for v1:** shell access, starting, stopping, installing or deleting apps, changing app configuration, dismissing alerts, multi-user, multi-NAS.
 
 ## 2. Request path and network
 
@@ -22,7 +23,7 @@ VPS (198.51.100.10): Caddy, 443 accepts Cloudflare ranges only and requires the 
    ▼   WireGuard
 NAS 192.0.2.8:8920 (reachable only from the tunnel) ──> container :8080 (non-root)
    ▼   private bridge network; egress only to the TrueNAS API and the client metadata hosts
-TrueNAS middleware  wss://<nas>/api/current  (API key of a user with only ALERT_LIST_READ + APPS_READ)
+TrueNAS middleware  wss://<nas>/api/current  (API key of user truenas-mcp: ALERT_LIST_READ + APPS_READ, or APPS_WRITE with app updates on, D27)
 ```
 
 Path classes:
@@ -33,7 +34,7 @@ Path classes:
 | Owner | `/authorize`, `/login/*`, `/consent`, `/sessions*` | the owner's browser | open, rate-limited (Cloudflare + Caddy + app), passkey required (D10) |
 | Health | `/healthz` | the container healthcheck (loopback) | not routed publicly |
 
-Scaling: each further MCP service gets its own subdomain, Caddy site block, NAS host port and container on the same pattern. A write-capable service gets its own TrueNAS user and key, never a wider key on this one.
+Scaling: each further MCP service gets its own subdomain, Caddy site block, NAS host port and container on the same pattern. App updates use this service's own key with `APPS_WRITE` (D27, superseding the earlier rule that a write-capable service gets its own TrueNAS user and key). Any other write capability needs its own decision.
 
 ## 3. Front door: OAuth 2.1 authorization server inside the container
 
@@ -63,7 +64,10 @@ The container is both the MCP resource server and its own minimal authorization 
 3. A consent page shows the client's **origin host** (not its self-asserted name) and the scopes.
 4. The authorization code is single-use, expires after 60 s, and is bound to the client, redirect, PKCE challenge and resource.
 5. Implementation notes (issue #5 part 1, `internal/oauth`):
-   - Scopes are `truenas:read` (the default when `scope` is absent) and `offline_access`. A refresh token is issued on every code exchange, whether or not `offline_access` was requested.
+   - Scopes are `truenas:read`, `offline_access`, and `truenas:apps:update` (D27), which exists only when app updates are enabled (§7): only then is it advertised in `scopes_supported` (both metadata documents) and accepted. When `scope` is absent the request is every advertised scope except `offline_access` (so `truenas:read`, plus `truenas:apps:update` when enabled); what is granted is decided on the consent page. A refresh token is issued on every code exchange, whether or not `offline_access` was requested.
+   - The consent page shows one plain line per scope: "Read TrueNAS alerts and app updates", "Stay connected (refresh tokens)". `truenas:apps:update`, when requested (only possible with app updates on), is instead a **separate checkbox, unticked by default**: "Update installed apps (this can restart apps)". Approve without it grants the other scopes only; the scope is granted only when the box is ticked (D27). claude.ai sends no `scope`, so write access is always a deliberate click.
+   - `Verify` returns only the scopes the server currently advertises: with app updates off, a grant that holds `truenas:apps:update` carries no write. (The stored grant is not narrowed; follow-up #47.)
+   - A refresh may narrow the scope but never widen it beyond the grant; an empty `scope` on refresh keeps the grant. A grant made before app updates were enabled therefore keeps `truenas:read` only: the owner reconnects once to approve `truenas:apps:update`.
    - Validation order: a bad `client_id`, CIMD document or `redirect_uri` is shown to the owner and never redirected. Other errors (PKCE, `resource`, scope) redirect with `error`, `state` and `iss` (RFC 9207). `code_challenge_method` must be exactly `S256`. Repeated parameters are refused.
    - Owner login is an `OwnerAuthenticator` seam (begin, finish at `POST /login/finish`, signed-in check). The consent form posts to `/consent` with a CSRF token tied to the owner session and re-validates every parameter.
    - Replaying an authorization code revokes the grant it created, atomically with the code's use.
@@ -103,8 +107,8 @@ The container is both the MCP resource server and its own minimal authorization 
 - **Connection:** JSON-RPC 2.0 over WebSocket at `wss://<nas>/api/current`. Not `/websocket` (legacy), and not REST (being removed).
 - **Login:** `auth.login_ex` `{"mechanism":"API_KEY_PLAIN","username":…,"api_key":…}`. The old `auth.login_with_api_key` is deprecated.
 - **Credential:**
-  - A dedicated local user (`mcp-reader` by default), no shell, no SMB.
-  - A custom privilege with **only** `ALERT_LIST_READ` + `APPS_READ` (verified as accepted roles on 25.10.8 via `core.get_methods`).
+  - A dedicated local user (`truenas-mcp` by default; its group and privilege have the same name), no shell, no SMB.
+  - A custom privilege with **only** `ALERT_LIST_READ` + `APPS_READ` (verified as accepted roles on 25.10.8 via `core.get_methods`), or `ALERT_LIST_READ` + `APPS_WRITE` when app updates are enabled (D27). `APPS_WRITE` includes `APPS_READ` and `CATALOG_WRITE`.
   - The API key has `expires_at` = 2 years (D6). The server reports "API key expires in N days" through the change feed from 30 days before expiry.
 - **TLS:** verify the NAS certificate by pinning its fingerprint (config), not by skipping verification.
   - **Fingerprint bootstrap (D25):** with `NAS_FINGERPRINT` empty the server still starts (OAuth and `/healthz` work) but the client never opens a session and never sends credentials.
@@ -114,6 +118,12 @@ The container is both the MCP resource server and its own minimal authorization 
 - **Apps:** `app.query` (it has no event stream).
   - TrueNAS itself checks catalog and image updates once a day (`docker.state.periodic_check`, 86400 s).
   - The server rereads apps when the `AppUpdate` alert changes, plus a safety poll every 6 h (D8).
+- **Writes (D27, `internal/truenas/write.go`):** the only state-changing methods the server may call are `app.upgrade` and `app.pull_images`. Every write goes through `callWrite`, which refuses any method outside that allowlist; tests parse the package and fail on any other method literal, and grep the module for `app.create`, `app.delete`, `app.update`, `app.stop`, `app.start`, `app.rollback` and `app.redeploy`. On 25.10 all of these (and `app.create`) need `APPS_WRITE`; there is no narrower role. Shapes (middleware `TS-25.10.8`, `api/v25_10_0/app.py`, `plugins/apps/upgrade.py`, `plugins/apps/pull_images.py`):
+  - `app.upgrade_summary(app_name)` (APPS_READ, default options `{app_version: "latest"}`) → `{latest_version, latest_human_version, upgrade_version, upgrade_human_version, available_versions_for_upgrade[{version, human_version}], changelog}`.
+  - `app.upgrade(app_name, {app_version: <upgrade_version>})` (job; `values` and `snapshot_hostpaths` keep their defaults) → job id.
+  - `app.pull_images(app_name, {redeploy: true})` (job) → job id.
+  - Jobs are polled with `core.get_jobs([["id", "=", id]])` (no role needed; a session sees its own jobs) until `SUCCESS`, `FAILED` or `ABORTED`. Polls run without the caller's deadline, so a cancelled request never closes the shared connection mid-write; a failed poll is logged at WARN and retried. A job missing from 3 answers in a row ends as `FAILED` "job not found".
+  - A start whose answer is lost (timeout, link drop; not an error reply and not "not connected") may still have started the job: the server then looks it up with `core.get_jobs([["method", "=", <method>]])`, newest job whose first argument is the app name and that started after the attempt, and waits for it the same way.
 - **Resilience:** reconnect with jittered exponential backoff, capped at 5 min. Failed logins back off (the middleware sleeps 1–2 s on bad keys).
 - **Implementation notes (`internal/truenas`, #3):**
   - Pinning is a `VerifyConnection` check of the leaf certificate's SHA-256; the chain is not validated. A missing or malformed pin is a config error.
@@ -125,13 +135,14 @@ The container is both the MCP resource server and its own minimal authorization 
 
 ## 5. MCP tools and output contract
 
-Official MCP Go SDK (`modelcontextprotocol/go-sdk`, pinned v1.9.x), streamable HTTP, behind `auth.RequireBearerToken`. DNS-rebinding and cross-origin protection stay on. All tools are read-only (annotated `readOnlyHint`).
+Official MCP Go SDK (`modelcontextprotocol/go-sdk`, pinned v1.9.x), streamable HTTP, behind `auth.RequireBearerToken`. DNS-rebinding and cross-origin protection stay on. The three read tools are annotated `readOnlyHint`; `update_app` (only when enabled) is annotated `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: false`.
 
 | Tool | Returns |
 |---|---|
 | `list_alerts` | Every current, non-dismissed alert, including TrueNAS's combined `AppUpdate` alert |
 | `list_app_updates` | Every installed app with `upgrade_available` and/or `image_updates_available`, with installed and latest versions |
 | `get_changes(cursor?)` | Changes since `cursor` and the next cursor (§6). With no cursor: the current state as a baseline plus a cursor |
+| `update_app(name, confirm?)` | Only when app updates are enabled (D27). Without `confirm`: a preview, nothing changes. With `confirm: true`: the update and its result |
 
 **Alert levels (D7).** Every level is reported, and the client decides what matters. Each alert carries `level` (TrueNAS name), `level_rank` (1–7) and `level_meaning`. The tool descriptions spell out the scale:
 
@@ -155,9 +166,20 @@ Official MCP Go SDK (`modelcontextprotocol/go-sdk`, pinned v1.9.x), streamable H
   - `baseline` (present with no cursor, or when `reset`) is `{nas_reachable, alerts[{id, level, level_rank, level_meaning}], updates[{name, update_kind, latest_version?}]}`.
   - Each change is `{seq, at, kind, ...}` with alert fields (`alert_id`, `level`, `level_rank`, `level_meaning`, `prev_level`, `reason`) or update fields (`app_name`, `update_kind`, `latest_version`). `alert_new` and `alert_level_changed` also carry `klass` and `text` when the alert is still present.
   - Paging: at most 200 entries per call. With `has_more: true` the returned cursor sits at the last entry returned; call again with it. Without it the cursor is the journal head.
+- `update_app` (D27):
+  - Input `{name, confirm?}`. Requires the `truenas:apps:update` scope (else `insufficient_scope`). When app updates are off the tool is not registered, so it is not listed.
+  - `name` must equal, exactly, the name of an installed app in a fresh `app.query` (else `unknown_app`) that has `upgrade_available` or `image_updates_available` (else `no_update`). No patterns, no normalisation.
+  - Kind: `version` when `upgrade_available` (a catalog upgrade also pulls the new images), else `image`.
+  - Output `{name, from, to, kind, confirmed, summary?, state?, error?}`. `from` is the installed catalog version; `to` is `upgrade_version` from `app.upgrade_summary` for `version` (else `latest_version`), and equals `from` for `image`. `summary` (version only) is `{latest_version, upgrade_version, available_versions[], changelog?}`; changelog and error are sanitized like other NAS text (D17).
+  - Preview (`confirm` false or absent): no `state`, nothing changes.
+  - Confirmed: `app.upgrade` with the summary's `upgrade_version` for `version`, `app.pull_images` with `redeploy: true` for `image`, then the job is awaited for up to 15 min. `state` is `SUCCESS`, `FAILED` (with `error`), `TIMEOUT`, or `RUNNING`: the call returns at most 80 s after it began (the deadline starts with the call, so it covers the app query, summary and start; under the 90 s write timeout and Cloudflare's 100 s) and the wait continues in the background, holding the lock and logging the result. A start the NAS refuses returns `FAILED`; a start whose answer was lost keeps the lock and is resolved by the job lookup in §4.
+  - One update at a time (a mutex): a confirmed call while one runs is refused with `busy`. Previews still work.
+  - Every attempt is logged at WARN at start and at finish, with app, from, to, kind, result, error, job id and the OAuth `client_id`.
+  - The description tells the client to preview first and to update only an app the user asked for in this conversation (or all out-of-date apps), or when a scheduled routine's instructions explicitly allow it.
+  - After a successful update the tracker sees the flags clear on its next poll and journals `update_resolved` as for any applied update (§6).
 - **Link down.** `reachable` and `last_sync` come from the TrueNAS client state. While it is not live (never synced, or disconnected), `list_alerts` and `list_app_updates` return empty lists with `reachable: false`, never the last known data: stale must not read as live. `get_changes` keeps working from the journal (it holds `nas_unreachable`).
-- **Errors** are tool errors (`isError: true`), with the text `{"error":{"code","message"}}`. Codes: `invalid_cursor` (bad signature or malformed: call without a cursor), `nas_error` (the TrueNAS app query failed; no detail is passed on), `internal`. Input that fails the schema is rejected by the SDK as a protocol error. A cursor that is validly signed but old, ahead or foreign is not an error: it yields `reset: true` (§6).
-- **Transport.** Stateless streamable HTTP with JSON responses (no sessions, no standing SSE stream), request body capped at 64 KiB. `/mcp` requires the `truenas:read` scope. The handler checks the token audience against the MCP URL itself, as well as `oauth.Server.Verify`.
+- **Errors** are tool errors (`isError: true`), with the text `{"error":{"code","message"}}`. Codes: `invalid_cursor` (bad signature or malformed: call without a cursor), `nas_error` (the TrueNAS app query failed; no detail is passed on), `internal`, and for `update_app` `insufficient_scope`, `unknown_app`, `no_update`, `busy`. Input that fails the schema is rejected by the SDK as a protocol error. A cursor that is validly signed but old, ahead or foreign is not an error: it yields `reset: true` (§6).
+- **Transport.** Stateless streamable HTTP with JSON responses (no sessions, no standing SSE stream), request body capped at 64 KiB. `/mcp` requires the `truenas:read` scope; `update_app` also checks `truenas:apps:update` itself. The HTTP write timeout is 90 s, above the 80 s update response wait. The handler checks the token audience against the MCP URL itself, as well as `oauth.Server.Verify`.
 
 **Untrusted text (D17).** Alert and app text comes from other software. HTML is stripped (one linear pass over at most the first 4 KiB of each field; only complete `<...>` tags, comments and script/style blocks go, so "x<y" survives), control characters removed, each field capped (1 KiB), and the text returned only inside structured fields labelled as data, never as free-form instructions.
 
@@ -199,7 +221,7 @@ Official MCP Go SDK (`modelcontextprotocol/go-sdk`, pinned v1.9.x), streamable H
   - Its own bridge network.
   - Host port 8920 → 8080. The NAS firewall/binding allows only the tunnel source (verified during deployment, O4).
 - **Config and secrets:** environment variables, plus optional files for secrets. Nothing is baked into the image. The install needs no shell (D25): the internal keys are generated and the NAS API key can be an environment value.
-  - Variables (`internal/config`; all `TRUENAS_MCP_`-prefixed): `PUBLIC_URL` (https origin, the issuer; the MCP URL is that plus `/mcp`), `NAS_URL` (`wss://…/api/current`), `NAS_FINGERPRINT` (optional; empty = show the certificate fingerprint in the log, do not connect, §4), `NAS_USER` (default `mcp-reader`), `NAS_API_KEY` or `NAS_API_KEY_FILE` (one is required; the file wins and a warning is logged if both are set), `CURSOR_KEY_FILE` (optional, ≥ 16 bytes), `SESSION_KEY_FILE` (optional, ≥ 32 bytes), `DATA_DIR` (default `/data`), `LISTEN` (default `:8080`), `CLIENT_IDS` (extra CIMD client_id URLs), `TRUSTED_PROXY_HEADER` + `TRUSTED_PROXY_CIDRS`, `POLL_INTERVAL` (tracker, default 1m), `LOG_LEVEL`. 
+  - Variables (`internal/config`; all `TRUENAS_MCP_`-prefixed): `PUBLIC_URL` (https origin, the issuer; the MCP URL is that plus `/mcp`), `NAS_URL` (`wss://…/api/current`), `NAS_FINGERPRINT` (optional; empty = show the certificate fingerprint in the log, do not connect, §4), `NAS_USER` (default `truenas-mcp`), `NAS_API_KEY` or `NAS_API_KEY_FILE` (one is required; the file wins and a warning is logged if both are set), `CURSOR_KEY_FILE` (optional, ≥ 16 bytes), `SESSION_KEY_FILE` (optional, ≥ 32 bytes), `DATA_DIR` (default `/data`), `LISTEN` (default `:8080`), `CLIENT_IDS` (extra CIMD client_id URLs), `TRUSTED_PROXY_HEADER` + `TRUSTED_PROXY_CIDRS`, `POLL_INTERVAL` (tracker, default 1m), `LOG_LEVEL`, `ENABLE_APP_UPDATES` (`true` or `false`, default `false`; `true` registers `update_app` and advertises `truenas:apps:update`, D27; the start log says whether app updates are enabled). 
   - **Secrets (D25):** the API key may be an env value (TrueNAS keeps app env in the app config, visible to admins only). It is never logged and is removed from the process environment (`os.Unsetenv`) right after it is read.
   - **Internal keys (D25):** with `CURSOR_KEY_FILE` / `SESSION_KEY_FILE` unset the server loads or creates `<data>/cursor_key` (32 bytes) and `<data>/session_key` (48 bytes): crypto/rand, mode 0600, written to a temp file and hard-linked into place so two starts cannot race. An existing one that is not a regular file, not owned by the process uid, world-writable, or too short is refused; group- or world-readable logs a WARN (path and mode) once and continues, because ACL inheritance on datasets made with the Apps preset can set group bits on files the app creates and there is no shell to fix them. A new key is `chmod 0600` explicitly after creation. Deleting a key invalidates what it signed (cursors, sessions). Explicit `*_FILE` settings win. Other (explicit `*_FILE`) secret files must be regular, not group- or world-writable; a world-readable one logs a warning.
   - Nothing has a default that names a real host, address or credential; required ones fail the start.
@@ -268,7 +290,7 @@ Any change on the NAS, the VPS or Cloudflare is proposed with its exact commands
 | D3 | OAuth 2.1 with the AS built into the container; owner signs in with a passkey | 2026-12-12 |
 | D4 | Change tracking is server-side, with a cursor-based `get_changes` | 2026-12-12 |
 | D5 | Report both update kinds; the combined `AppUpdate` alert is dropped from `get_changes` (still in `list_alerts`) | 2026-12-12 |
-| D6 | TrueNAS access through a dedicated user with only `ALERT_LIST_READ` + `APPS_READ`; API key expires after 2 years with a 30-day warning | 2026-12-12 |
+| D6 | TrueNAS access through a dedicated user with only `ALERT_LIST_READ` + `APPS_READ`; API key expires after 2 years with a 30-day warning. Amended by D27 (`APPS_WRITE` when app updates are on; user renamed `truenas-mcp`) | 2026-12-12 |
 | D7 | Every alert level is reported, with rank and plain meaning; the client decides what matters | 2026-12-12 |
 | D8 | Alerts are event-driven; apps are reread on `AppUpdate` changes plus a 6 h safety poll | 2026-12-12 |
 | D9 | Own minimal AS (not fosite); official MCP Go SDK; go-webauthn pinned | 2026-12-12 |
@@ -289,10 +311,11 @@ Any change on the NAS, the VPS or Cloudflare is proposed with its exact commands
 | D24 | Image bases pinned by digest; CI scans in a separate "Image" job; release scans before it pushes; `latest` only for stable tags; GHCR package made public by the owner (§7, §9.3) | 2026-12-12 |
 | D25 | UI-only install: generated internal keys, env API key accepted, apps uid, fingerprint shown not trusted (owner, 2026-12-13; #27) | 2026-12-13 |
 | D26 | claude.ai clients matched by host with pinned callback; exact URL not needed (owner, 2026-12-13; #35). Also amends D25: app-generated key files only need to be owned by the process uid and not world-writable | 2026-12-13 |
+| D27 | **App updates from the connector, accepted risk** (owner, 2026-12-13; #43). The connector can update out-of-date apps with the same single TrueNAS key, upgraded to `APPS_WRITE`, chosen over a separate key or a separate write service; supersedes §2's "a write-capable service gets its own TrueNAS user and key" and v1's read-only goal (§1). Verified on 25.10: `app.upgrade`, `app.pull_images`, `app.redeploy`, `app.create`, `app.delete`, `app.update`, `app.stop`, `app.start` all need `APPS_WRITE`, with no narrower role; `APPS_WRITE` includes `APPS_READ` and `CATALOG_WRITE`; `app.upgrade_summary` accepts `APPS_READ`. **Risk:** `APPS_WRITE` can create arbitrary apps, which means full control of the NAS, held by an internet-facing container; accepted by the owner. Mitigations: one tool `update_app` with preview by default (§5); a code allowlist of `app.upgrade` and `app.pull_images` only (§4); exact name of an installed app with a pending update; off by default (`ENABLE_APP_UPDATES`, §7); scope `truenas:apps:update` granted only by an unticked-by-default consent checkbox, and ignored by `Verify` while the feature is off (§3.3); one update at a time; every attempt logged at WARN. The service account is renamed `truenas-mcp` (user, group, privilege) | 2026-12-13 |
 
 ## 11. Open items
 - **O1 (closed 2026-12-13, #35):** the exact claude.ai `client_id` is not needed: claude.ai clients are matched by host with the pinned callback (D26) and the accepted URL is logged at first consent. Whether claude.ai sends RFC 8707 `resource` is still to be noted from the first connect.
 - **O2 (closed 2026-12-12, #8):** a key on a user with only the custom privilege (`ALERT_LIST_READ` + `APPS_READ`) is limited to exactly those roles. Proven on TrueNAS 25.10.8: `alert.list`, `app.query` and `core.subscribe("alert.list")` work; every other method tried returns `[EACCES] Not authorized`. See `docs/research/2026-12-12-restricted-privilege.md`.
 - **O3:** Cloudflare token permissions and Free-plan limits (inline IP set size, `starts_with`, rate-limit rule) for the WAF design. Verify against the API before applying.
 - **O4:** how the NAS restricts 8920 to the tunnel source (TrueNAS has no general host firewall UI). Options: bind to a specific address, or rely on the router; decide at deployment with the owner.
-- **O5:** later read-write tools. Each needs its own decision here, its own credential, and a confirmation design.
+- **O5:** further write tools beyond app updates (D27). Each needs its own decision here and a confirmation design.

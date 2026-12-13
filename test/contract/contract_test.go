@@ -3,6 +3,9 @@
 // Package contract runs design §8's Contract row against a real TrueNAS
 // SCALE 25.10 (issue #8, open item O2): a restricted key may call alert.list,
 // app.query and core.subscribe("alert.list") and is refused for the rest.
+// With TRUENAS_CONTRACT_APPS_WRITE=1 (contract-setup -apps-write, D27) the
+// key also holds APPS_WRITE, so the app write methods are not expected to be
+// refused; everything outside apps still is.
 // It skips unless the TRUENAS_CONTRACT_* variables are set.
 package contract
 
@@ -182,13 +185,22 @@ func TestRefused(t *testing.T) {
 	}{
 		{"alert.dismiss", []any{"contract-nonexistent-uuid"}},
 		{"alert.restore", []any{"contract-nonexistent-uuid"}},
-		{"app.start", []any{"contract-nonexistent-app"}},
-		{"app.stop", []any{"contract-nonexistent-app"}},
-		{"app.upgrade", []any{"contract-nonexistent-app", map[string]any{}}},
 		{"user.query", nil},
 		{"pool.query", nil},
 		{"filesystem.listdir", []any{"/"}},
 		{"api_key.query", nil},
+	}
+	if os.Getenv("TRUENAS_CONTRACT_APPS_WRITE") != "1" {
+		// APPS_READ only: the app write methods are refused too.
+		cases = append(cases, []struct {
+			method string
+			params []any
+		}{
+			{"app.start", []any{"contract-nonexistent-app"}},
+			{"app.stop", []any{"contract-nonexistent-app"}},
+			{"app.upgrade", []any{"contract-nonexistent-app", map[string]any{}}},
+			{"app.pull_images", []any{"contract-nonexistent-app", map[string]any{"redeploy": true}}},
+		}...)
 	}
 	for _, c := range cases {
 		res, e := r.call(ctx, c.method, c.params...)

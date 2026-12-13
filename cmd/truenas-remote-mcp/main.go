@@ -177,15 +177,23 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	for _, id := range cfg.ExtraClients {
 		clients = append(clients, oauth.AllowedClient{ID: id})
 	}
+	scopes := oauth.DefaultScopes
+	var updater mcp.Updater
+	if cfg.AppUpdates { // D27: update_app and its scope exist only when enabled
+		scopes, updater = oauth.AppUpdateScopes, tn
+		log.Warn("app updates enabled: update_app may call app.upgrade and app.pull_images", "scope", oauth.ScopeAppsUpdate)
+	} else {
+		log.Info("app updates disabled (set " + config.EnvAppUpdates + "=true to enable update_app)")
+	}
 	as, err = oauth.New(oauth.Config{
-		Issuer: cfg.Issuer(), Resource: cfg.Resource(), Store: ostore, Owner: owner, Sessions: sm,
+		Issuer: cfg.Issuer(), Resource: cfg.Resource(), Scopes: scopes, Store: ostore, Owner: owner, Sessions: sm,
 		CIMD: oauth.CIMDConfig{Clients: clients}, TrustedProxyHeader: cfg.ProxyHeader, TrustedProxyCIDRs: cfg.ProxyCIDRs, Log: log,
 	})
 	if err != nil {
 		return fmt.Errorf("oauth: %w", err)
 	}
 	mcpH, err := mcp.Handler(mcp.Options{Source: tn, Journal: store, Verify: as.Verify,
-		Resource: cfg.Resource(), Version: version, Log: log})
+		Resource: cfg.Resource(), Version: version, Log: log, Updater: updater})
 	if err != nil {
 		return fmt.Errorf("mcp: %w", err)
 	}
@@ -204,7 +212,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	}
 
 	srv := &http.Server{Addr: cfg.Listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 120 * time.Second}
+		ReadTimeout: 30 * time.Second, WriteTimeout: mcp.DefaultResponseWait + 10*time.Second, IdleTimeout: 120 * time.Second}
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		return err

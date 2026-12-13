@@ -9,7 +9,7 @@
 [Changelog](CHANGELOG.md) · [Current state](docs/status.md) · [Docs index](docs/README.md) ·
 [Security policy](SECURITY.md) · [License](LICENSE) and [notice](NOTICE)
 
-A **remote MCP server for TrueNAS SCALE**: Claude (claude.ai custom connectors, scheduled Claude tasks, Claude Code) reads your NAS's alerts and pending app updates over the internet, safely. It runs as a TrueNAS custom app behind an HTTPS edge, with its own OAuth 2.1 sign-in protected by your passkey, and logs in to TrueNAS with a key that can only read alerts and apps.
+A **remote MCP server for TrueNAS SCALE**: Claude (claude.ai custom connectors, scheduled Claude tasks, Claude Code) reads your NAS's alerts and pending app updates over the internet, safely. It runs as a TrueNAS custom app behind an HTTPS edge, with its own OAuth 2.1 sign-in protected by your passkey, and logs in to TrueNAS with a dedicated key that reads alerts and apps, and can update apps only if you turn that on.
 
 An independent personal project, offered as is. It is not affiliated with, endorsed by or supported by iXsystems (TrueNAS) or Anthropic (Claude); see [License and trademarks](#license-and-trademarks). To try it: [what you need](#what-you-need), then the [install guide](docs/install.md).
 
@@ -19,17 +19,19 @@ Most TrueNAS MCP servers run on your own computer over stdio. This one sits on t
 
 - **Alerts:** every current TrueNAS alert, with its level explained (INFO … EMERGENCY, ranked 1–7).
 - **App updates:** installed apps with a new catalog version or a newer container image.
+- **App updates from Claude (optional, off by default):** `update_app` previews an update, then updates the app when you ask.
 - **Change feed:** `get_changes(cursor)` returns only what is new or resolved since the last call, so a scheduled assistant tells you only when something changed.
 
 And what keeps it safe:
 
-- **Read-only.** The TrueNAS user has a privilege with only `ALERT_LIST_READ` and `APPS_READ`. No write, shell, start/stop or upgrade tools.
+- **Narrow access.** The TrueNAS user `truenas-mcp` has a privilege with only `ALERT_LIST_READ` and `APPS_READ`, or `APPS_WRITE` if you enable app updates. No shell, alert, start/stop, install or delete tools.
+- **App updates are opt-in and guarded:** off unless `TRUENAS_MCP_ENABLE_APP_UPDATES=true`; a separate OAuth scope you approve on the consent page; a preview before every update; only `app.upgrade` and `app.pull_images` are ever called; one update at a time, each logged. **Honest risk:** TrueNAS has no role narrower than `APPS_WRITE`, which also allows creating apps, so a stolen key would mean full control of the NAS (D27).
 - **You sign in with a passkey;** no passwords. Claude gets short-lived tokens you can revoke on a `/sessions` page.
 - **The API paths answer only Anthropic's published addresses** at the edge.
 - **A locked-down container:** distroless, non-root, read-only filesystem, no capabilities, 128 MB, signed images pinned by digest.
 
 ```
-Claude ──HTTPS──> edge (Cloudflare Tunnel or your proxy) ──> app on TrueNAS ──> TrueNAS API (read-only)
+Claude ──HTTPS──> edge (Cloudflare Tunnel or your proxy) ──> app on TrueNAS ──> TrueNAS API (alerts + apps)
 ```
 
 ## Status and compatibility
@@ -38,7 +40,7 @@ Claude ──HTTPS──> edge (Cloudflare Tunnel or your proxy) ──> app on 
 
 ### What you need
 
-- TrueNAS SCALE **25.10 or later** (the read-only roles were proven on 25.10.8)
+- TrueNAS SCALE **25.10 or later** (the restricted roles were proven on 25.10.8)
 - a domain name you control
 - an edge: a free Cloudflare account (Cloudflare Tunnel), or your own reverse proxy on a VPS or router
 - a device that holds a passkey (phone, laptop, or security key)
@@ -48,13 +50,13 @@ No SSH is needed: the whole install is done in the TrueNAS web interface, includ
 
 ### Limits
 
-Read-only, one owner, one NAS. Full list: [install guide, Limits](docs/install.md#14-limits).
+Reads only, plus app updates if you enable them; one owner, one NAS. Full list: [install guide, Limits](docs/install.md#14-limits).
 
 ## Install
 
 Follow **[docs/install.md](docs/install.md)**. In short:
 
-1. In TrueNAS, create a user `mcp-reader` with no password, a privilege with only `ALERT_LIST_READ` + `APPS_READ`, and an API key for it.
+1. In TrueNAS, create a user `truenas-mcp` with no password, a privilege with only `ALERT_LIST_READ` + `APPS_READ` (or `APPS_WRITE` for app updates), and an API key for it.
 2. Create a dataset with the **Apps** preset.
 3. **Apps > Discover Apps > Custom App ⋮ > Install via YAML**: paste the guide's YAML with your image digest, addresses and key.
 4. Read the NAS certificate fingerprint from the app's log, check it in your browser, paste it in.
@@ -75,7 +77,7 @@ cosign verify ghcr.io/corytron/truenas-remote-mcp@sha256:<digest> \
 
 ## Use it
 
-Turn the connector on in a chat and ask, for example, "Are there any alerts on my NAS at WARNING or above?" or "Which of my apps have updates?". The tools are `list_alerts`, `list_app_updates` and `get_changes`; see [install guide, Using it](docs/install.md#part-8-using-it). Manage connections and passkeys at `https://<your host>/sessions`.
+Turn the connector on in a chat and ask, for example, "Are there any alerts on my NAS at WARNING or above?" or "Which of my apps have updates?". The tools are `list_alerts`, `list_app_updates` and `get_changes`, plus `update_app` when app updates are enabled ("Update all my out-of-date apps — preview first"); see [install guide, Using it](docs/install.md#part-8-using-it). Manage connections and passkeys at `https://<your host>/sessions`.
 
 ## Help and security
 

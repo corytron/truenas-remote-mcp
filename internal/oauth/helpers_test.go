@@ -60,7 +60,10 @@ type env struct {
 func (e *env) now() time.Time          { return time.Now().Add(time.Duration(e.offset.Load()) * time.Second) }
 func (e *env) advance(d time.Duration) { e.offset.Add(int64(d / time.Second)) }
 
-func newEnv(t *testing.T, store Store) *env {
+func newEnv(t *testing.T, store Store) *env { t.Helper(); return newEnvScopes(t, store, nil) }
+
+// newEnvScopes is newEnv with Config.Scopes (nil = DefaultScopes).
+func newEnvScopes(t *testing.T, store Store, scopes []string) *env {
 	t.Helper()
 	e := &env{t: t, store: store, verifier: strings.Repeat("v", 43)}
 	e.cimdDoc = func(id string) map[string]any {
@@ -113,7 +116,7 @@ func newEnv(t *testing.T, store Store) *env {
 	}
 	clients[4].RedirectURIs = []string{testRedirect}
 	e.srv, err = New(Config{
-		Issuer: e.as.URL, Resource: e.as.URL + "/mcp", Store: store,
+		Issuer: e.as.URL, Resource: e.as.URL + "/mcp", Store: store, Scopes: scopes,
 		Owner: fakeOwner{mgr}, Sessions: mgr, Now: e.now,
 		CIMD: CIMDConfig{Clients: clients, RootCAs: pool,
 			IPAllowed: func(a netip.Addr) bool { return a.IsLoopback() }},

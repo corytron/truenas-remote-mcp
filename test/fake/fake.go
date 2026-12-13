@@ -31,16 +31,29 @@ import (
 const (
 	RoleAlertListRead = "ALERT_LIST_READ"
 	RoleAppsRead      = "APPS_READ"
+	RoleAppsWrite     = "APPS_WRITE" // includes APPS_READ
 )
 
+// methodRole maps each method to its role; "" means any authenticated
+// session (core.get_jobs only lists the caller's own jobs).
 var methodRole = map[string]string{
-	"alert.list": RoleAlertListRead,
-	"app.query":  RoleAppsRead,
+	"alert.list":          RoleAlertListRead,
+	"app.query":           RoleAppsRead,
+	"app.upgrade_summary": RoleAppsRead,
+	"app.upgrade":         RoleAppsWrite,
+	"app.pull_images":     RoleAppsWrite,
+	"core.get_jobs":       "",
+}
+
+// Call is one recorded write (app.upgrade or app.pull_images).
+type Call struct {
+	Method string
+	Params []json.RawMessage
 }
 
 // Options configure a Server.
 type Options struct {
-	Username string   // default "mcp-reader"
+	Username string   // default "truenas-mcp"
 	APIKey   string   // default "1-testkey"
 	Roles    []string // nil means both read roles
 	// AuthDelay mimics the middleware sleeping on a bad key.
@@ -69,6 +82,14 @@ type Server struct {
 	badLogins  int
 	denied     []string // methods refused for lack of a role
 	subscribes int
+
+	jobs     map[int64]map[string]any
+	jobState string // final state of the next jobs: SUCCESS (default), FAILED or RUNNING (never ends)
+	jobErr   string
+	// dropWriteReply starts write jobs but never answers the request (a
+	// lost reply); hideJobs makes core.get_jobs return no jobs.
+	dropWriteReply, hideJobs bool
+	writes                   []Call
 }
 
 type conn struct {
@@ -81,7 +102,7 @@ type conn struct {
 // New starts a server. Close it with Close (tests: defer s.Close()).
 func New(opts Options) *Server {
 	if opts.Username == "" {
-		opts.Username = "mcp-reader"
+		opts.Username = "truenas-mcp"
 	}
 	if opts.APIKey == "" {
 		opts.APIKey = "1-testkey"
@@ -91,6 +112,7 @@ func New(opts Options) *Server {
 		conns:  map[*conn]struct{}{},
 		alerts: map[string]map[string]any{},
 		apps:   map[string]map[string]any{},
+		jobs:   map[int64]map[string]any{},
 		cert:   selfSigned(),
 	}
 	s.SetRoles(opts.Roles...)
@@ -189,6 +211,9 @@ func (s *Server) SetRoles(roles ...string) {
 	s.roles = map[string]bool{}
 	for _, r := range roles {
 		s.roles[r] = true
+		if r == RoleAppsWrite {
+			s.roles[RoleAppsRead] = true
+		}
 	}
 }
 
@@ -363,6 +388,65 @@ func (s *Server) ApplyUpdate(name string) {
 	s.mu.Unlock()
 }
 
+// SetJobOutcome sets how the next app.upgrade / app.pull_images jobs end:
+// "SUCCESS" (default; the update is applied), "FAILED" (with errMsg), or
+// "RUNNING" (the job never finishes).
+func (s *Server) SetJobOutcome(state, errMsg string) {
+	s.mu.Lock()
+	s.jobState = state
+	s.jobErr = errMsg
+	s.mu.Unlock()
+}
+
+// SetDropWriteReply makes write calls start their job but never answer.
+func (s *Server) SetDropWriteReply(v bool) { s.mu.Lock(); s.dropWriteReply = v; s.mu.Unlock() }
+
+// SetHideJobs makes core.get_jobs return no jobs (a job that vanished).
+func (s *Server) SetHideJobs(v bool) { s.mu.Lock(); s.hideJobs = v; s.mu.Unlock() }
+
+// dropReply is a dispatch result that sends no response.
+var dropReply = &struct{ drop bool }{true}
+
+// Writes returns every write call received, in order.
+func (s *Server) Writes() []Call {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]Call(nil), s.writes...)
+}
+
+// startJobLocked records a write and creates its job.
+func (s *Server) startJobLocked(method string, params []json.RawMessage) int64 {
+	s.writes = append(s.writes, Call{Method: method, Params: params})
+	var name string
+	if len(params) > 0 {
+		_ = json.Unmarshal(params[0], &name)
+	}
+	id := int64(len(s.jobs) + 1)
+	args := make([]any, 0, len(params))
+	for _, p := range params {
+		var v any
+		_ = json.Unmarshal(p, &v)
+		args = append(args, v)
+	}
+	job := map[string]any{"id": id, "method": method, "arguments": args, "state": "RUNNING", "error": nil,
+		"time_started": map[string]any{"$date": time.Now().UnixMilli()}}
+	switch s.jobState {
+	case "", "SUCCESS":
+		job["state"] = "SUCCESS"
+		if a, ok := s.apps[name]; ok {
+			if l, ok := a["latest_version"].(string); ok && method == "app.upgrade" {
+				a["version"], a["human_version"] = l, l+"_1.0"
+				a["upgrade_available"], a["latest_version"] = false, nil
+			}
+			a["image_updates_available"] = false
+		}
+	case "FAILED":
+		job["state"], job["error"] = "FAILED", s.jobErr
+	}
+	s.jobs[id] = job
+	return id
+}
+
 // ---- scripting: bad frames ----
 
 // SendRaw writes one text frame, as is, to every connection (garbage,
@@ -435,6 +519,9 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		result, rerr := s.dispatch(c, req.Method, req.Params)
+		if result == dropReply {
+			continue
+		}
 		s.mu.Lock()
 		lat := s.latency
 		s.mu.Unlock()
@@ -514,7 +601,7 @@ func (s *Server) dispatch(c *conn, method string, params []json.RawMessage) (any
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.roles[role] {
+	if role != "" && !s.roles[role] {
 		s.denied = append(s.denied, method)
 		return nil, rpcErr(-32001, "Not authorized", "EACCES")
 	}
@@ -523,6 +610,52 @@ func (s *Server) dispatch(c *conn, method string, params []json.RawMessage) (any
 		out := make([]map[string]any, 0, len(s.order))
 		for _, id := range s.order {
 			out = append(out, cloneMap(s.alerts[id]))
+		}
+		return out, nil
+	case "app.upgrade_summary":
+		var name string
+		if len(params) > 0 {
+			_ = json.Unmarshal(params[0], &name)
+		}
+		a, ok := s.apps[name]
+		if !ok {
+			return nil, rpcErr(-32001, "App not found", "ENOENT")
+		}
+		latest, _ := a["latest_version"].(string)
+		if latest == "" {
+			latest, _ = a["version"].(string)
+		}
+		return map[string]any{
+			"latest_version": latest, "latest_human_version": latest + "_1.0",
+			"upgrade_version": latest, "upgrade_human_version": latest + "_1.0",
+			"available_versions_for_upgrade": []map[string]any{{"version": latest, "human_version": latest + "_1.0"}},
+			"changelog":                      "Fixes for " + name,
+		}, nil
+	case "app.upgrade", "app.pull_images":
+		id := s.startJobLocked(method, params)
+		if s.dropWriteReply {
+			return dropReply, nil
+		}
+		return id, nil
+	case "core.get_jobs":
+		var filters [][]any
+		if len(params) > 0 {
+			_ = json.Unmarshal(params[0], &filters)
+		}
+		out := []map[string]any{}
+		for id, j := range s.jobs {
+			if len(filters) == 1 && len(filters[0]) == 3 && filters[0][0] == "id" {
+				if n, ok := filters[0][2].(float64); !ok || int64(n) != id {
+					continue
+				}
+			}
+			if len(filters) == 1 && len(filters[0]) == 3 && filters[0][0] == "method" && filters[0][2] != j["method"] {
+				continue
+			}
+			if s.hideJobs {
+				continue
+			}
+			out = append(out, cloneMap(j))
 		}
 		return out, nil
 	default: // app.query

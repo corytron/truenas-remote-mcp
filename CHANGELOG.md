@@ -9,6 +9,15 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ## Unreleased
 
+### Added
+- `update_app` (opt-in): Claude can update an out-of-date app, after a preview, when
+  `TRUENAS_MCP_ENABLE_APP_UPDATES=true`. It needs the new `truenas:apps:update` scope
+  (reconnect the connector once and tick the new, unticked-by-default "Update installed
+  apps" box on the consent page) and `APPS_WRITE` on the TrueNAS
+  privilege, which TrueNAS also accepts for creating apps: an accepted risk, see the
+  install guide. The server only ever calls `app.upgrade` and `app.pull_images`, one
+  update at a time, each logged (#43).
+
 ### Security
 - The sign-in pages' rate limiter can no longer be reset by an attacker with
   many addresses: when it is full it forgets only addresses that have fully
@@ -20,6 +29,10 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
   replayed within its 10-second grace window (#50).
 
 ### Changed
+- The TrueNAS service account is renamed from `mcp-reader` to `truenas-mcp` (user,
+  group and privilege), and `TRUENAS_MCP_NAS_USER` now defaults to `truenas-mcp`.
+  Existing installs keep working if they set the variable; the install guide has
+  the rename steps (#43).
 - The install guide's passkey part is rewritten after the tester run. It explains the
   difference between the one-time setup code (typed into the server's page) and the
   passkey (saved by your device), how to add a real second passkey, and how
