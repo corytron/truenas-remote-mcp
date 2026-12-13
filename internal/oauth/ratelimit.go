@@ -17,6 +17,7 @@ type RateLimiter struct {
 	now         func() time.Time
 	mu          sync.Mutex
 	buckets     map[string]*bucket
+	lastSweep   time.Time
 }
 
 type bucket struct {
@@ -25,6 +26,9 @@ type bucket struct {
 }
 
 const maxBuckets = 10000
+
+// overflowKey is the shared bucket for new addresses while the map is full.
+const overflowKey = "\x00overflow"
 
 // NewRateLimiter allows burst requests, refilled at perSecond. trustedHeader
 // (for example "Cf-Connecting-Ip"), when non-empty, names a header set by a
@@ -94,18 +98,27 @@ func (l *RateLimiter) Allow(key string) bool {
 	now := l.now()
 	b, ok := l.buckets[key]
 	if !ok {
-		if len(l.buckets) >= maxBuckets {
-			for k, v := range l.buckets { // drop idle entries, then any
-				if now.Sub(v.last) > time.Minute || len(l.buckets) >= maxBuckets {
+		if len(l.buckets) >= maxBuckets && now.Sub(l.lastSweep) >= time.Second {
+			// Drop only buckets that have refilled completely: forgetting one
+			// is the same as keeping it, so eviction gives no one extra
+			// tokens (#45). The sweep runs at most once a second.
+			l.lastSweep = now
+			for k, v := range l.buckets {
+				if k != overflowKey && v.tokens+now.Sub(v.last).Seconds()*l.rate >= l.burst {
 					delete(l.buckets, k)
-					if len(l.buckets) < maxBuckets*9/10 {
-						break
-					}
 				}
 			}
 		}
-		b = &bucket{tokens: l.burst, last: now}
-		l.buckets[key] = b
+		if len(l.buckets) >= maxBuckets {
+			// Still full: every new address shares one bucket until
+			// entries refill and are swept.
+			key = overflowKey
+			b = l.buckets[key]
+		}
+		if b == nil {
+			b = &bucket{tokens: l.burst, last: now}
+			l.buckets[key] = b
+		}
 	}
 	b.tokens = min(l.burst, b.tokens+now.Sub(b.last).Seconds()*l.rate)
 	b.last = now
