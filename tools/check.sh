@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # The repository's checks (design §9.2). CI's jobs each run a part of this script:
 #   tools/check.sh                 everything (before a commit)
-#   tools/check.sh go changelog    named parts: secrets | go | workflows | changelog
-# "Go checks" = go, "Secrets and private data" = secrets, "Workflow lint" = workflows.
+#   tools/check.sh go changelog    named parts: secrets | go | workflows | changelog | upgrade
+# "Go checks" = go, "Secrets and private data" = secrets, "Workflow lint" = workflows,
+# "Upgrade test" = upgrade (design §7.1; needs Docker and gh).
 # A part whose tool is missing is skipped on your machine and fails when CI is set.
 # Private data: gitleaks over the tree and the whole history (.gitleaks.toml),
 # plus, on the owner's machine, every fixed string in local/private-patterns.txt.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 fail=0
-parts=("$@"); [ ${#parts[@]} -gt 0 ] || parts=(secrets go changelog workflows)
+parts=("$@"); [ ${#parts[@]} -gt 0 ] || parts=(secrets go changelog workflows upgrade)
 want() { local p; for p in "${parts[@]}"; do [ "$p" = "$1" ] && return 0; done; return 1; }
 need() { command -v "$1" >/dev/null && return 0; echo "$1 is not installed"; [ -z "${CI:-}" ] || fail=1; return 1; }
 # Pinned tool versions (bump deliberately; CI runs the same script).
@@ -65,6 +66,11 @@ fi
 if want workflows; then
   echo "== workflows (actionlint)"
   if need actionlint; then actionlint || fail=1; fi
+fi
+
+if want upgrade; then
+  echo "== upgrade test (latest release to this tree)"
+  if need docker && need gh; then tools/upgrade-test.sh || fail=1; fi
 fi
 
 [ "$fail" -eq 0 ] && echo "all checks passed" || { echo "CHECKS FAILED"; exit 1; }

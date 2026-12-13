@@ -24,6 +24,7 @@ import (
 	"github.com/corytron/truenas-remote-mcp/internal/changes"
 	"github.com/corytron/truenas-remote-mcp/internal/cli"
 	"github.com/corytron/truenas-remote-mcp/internal/config"
+	"github.com/corytron/truenas-remote-mcp/internal/datafmt"
 	"github.com/corytron/truenas-remote-mcp/internal/mcp"
 	"github.com/corytron/truenas-remote-mcp/internal/oauth"
 	"github.com/corytron/truenas-remote-mcp/internal/passkey"
@@ -151,6 +152,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		Fingerprint: cfg.NASFingerprint, Logger: log})
 	if err != nil {
 		return fmt.Errorf("truenas client: %w", err)
+	}
+	// Design §7.1: refuse newer data and migrate older data before any store opens.
+	if err := datafmt.PrepareDir(cfg.DataDir, version, log); err != nil {
+		return err
 	}
 	store, err := changes.Open(filepath.Join(cfg.DataDir, "changes.db"), cfg.CursorKey, changes.Options{})
 	if err != nil {

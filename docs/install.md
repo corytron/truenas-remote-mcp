@@ -686,6 +686,10 @@ If step 3 shows `error: open /data/oauth.db (is the server still running? stop i
 
 ## 10. Updating
 
+An update keeps everything (your passkey, connected Claude clients, the change history) as long as the dataset mounted at `/data` and the public hostname stay the same. A release that changes the stored data format says so in its notes and migrates the data on its first start; rolling back past such a release is refused with a clear message (`data in /data was written by format N (app vX); this build reads up to M: use that version or newer`) instead of misreading the data.
+
+> **Important:** the passkey is tied to the public hostname. If you change `TRUENAS_MCP_PUBLIC_URL`, stop the app, run `passkey reset` (Part 9), enrol a passkey again with the new setup code, and reconnect Claude to the new address.
+
 ### Optional: verify the signature
 
 Every release image is signed by the project's release workflow with **cosign** (a tool that checks who built an image). On a computer with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) installed:
