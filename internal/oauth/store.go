@@ -183,7 +183,7 @@ func (m *MemStore) RotateRefresh(oldHash string, next RefreshRecord, acc AccessR
 	if !ok {
 		return RotateUnknown, nil
 	}
-	if old.Used && now.Sub(old.UsedAt) > grace {
+	if old.Used && (grace <= 0 || now.Sub(old.UsedAt) > grace) { // no grace: any reuse revokes, whatever the clock (#50)
 		m.revokeLocked(old.FamilyID)
 		return RotateReuse, nil
 	}

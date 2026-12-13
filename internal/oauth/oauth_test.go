@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -553,5 +554,52 @@ func TestPinnedRedirects(t *testing.T) {
 	}
 	if r := e.get("/authorize?" + e.authParams(map[string]string{"client_id": id}).Encode()); r.StatusCode != 401 {
 		t.Fatalf("pinned redirect refused: %d", r.StatusCode)
+	}
+}
+
+// TestRefreshReuseIssue50 covers the two token-lifecycle bugs the tokensim
+// GPU Monte Carlo found (#50), on both stores.
+func TestRefreshReuseIssue50(t *testing.T) {
+	for name, mk := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			// 1. A rotated-out token presented with the clock at or behind
+			// its rotation (grace cache gone, as after a restart) is reuse:
+			// the family dies, no second chain. Store level, so the
+			// clock step does not involve the rate limiter.
+			st := mk()
+			t0 := time.Unix(1_800_000_000, 0)
+			exp := t0.Add(time.Hour)
+			for i, at := range []time.Time{t0, t0.Add(-5 * time.Second)} {
+				f, p := fmt.Sprintf("f%d", i), fmt.Sprintf("%d-", i)
+				if err := st.PutGrant(p+"c", Family{ID: f}, RefreshRecord{Hash: p + "r0", FamilyID: f},
+					AccessRecord{Hash: p + "a0", FamilyID: f, Expires: exp}); err != nil {
+					t.Fatal(err)
+				}
+				if r, _ := st.RotateRefresh(p+"r0", RefreshRecord{Hash: p + "r1", FamilyID: f}, AccessRecord{Hash: p + "a1", FamilyID: f, Expires: exp}, t0, "", 0); r != RotateOK {
+					t.Fatalf("first rotation: %v", r)
+				}
+				if r, _ := st.RotateRefresh(p+"r0", RefreshRecord{Hash: p + "r2", FamilyID: f}, AccessRecord{Hash: p + "a2", FamilyID: f, Expires: exp}, at, "", 0); r != RotateReuse {
+					t.Fatalf("old token at %v rotated again: %v", at.Sub(t0), r)
+				}
+				if _, ok, _ := st.GetAccess(p + "a1"); ok {
+					t.Fatalf("at %v: successor survived reuse", at.Sub(t0))
+				}
+			}
+			// 2. The grace cache does not answer for a revoked family.
+			e := newEnv(t, mk())
+			_, tok := e.exchange(e.getCode(nil), nil)
+			rt := str(tok, "refresh_token")
+			e.refresh(rt)
+			ss, _ := e.srv.ListSessions(context.Background())
+			if len(ss) != 1 {
+				t.Fatalf("want 1 family, got %d", len(ss))
+			}
+			if err := e.srv.RevokeSession(context.Background(), ss[0].ID); err != nil {
+				t.Fatal(err)
+			}
+			if s, out := e.refresh(rt); s != 400 || out["error"] != "invalid_grant" {
+				t.Fatalf("grace answered after revoke: %d %v", s, out)
+			}
+		})
 	}
 }

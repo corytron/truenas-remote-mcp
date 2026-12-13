@@ -148,7 +148,7 @@ func (s *BoltStore) RotateRefresh(oldHash string, next RefreshRecord, acc Access
 			res = RotateUnknown
 			return nil
 		}
-		if old.Used && now.Sub(old.UsedAt) > grace {
+		if old.Used && (grace <= 0 || now.Sub(old.UsedAt) > grace) { // no grace: any reuse revokes, whatever the clock (#50)
 			res = RotateReuse
 			_, err := revokeTx(tx, old.FamilyID)
 			return err
