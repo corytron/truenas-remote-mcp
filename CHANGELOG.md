@@ -9,6 +9,14 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ## Unreleased
 
+### Changed
+- The install guide's passkey part is rewritten after the tester run. It explains the
+  difference between the one-time setup code (typed into the server's page) and the
+  passkey (saved by your device), how to add a real second passkey, and how
+  signing in works later. Part 3 now points at the newest image tag and explains
+  the web interface port. A new section covers setting up a scheduled Claude
+  routine. Two troubleshooting rows and a glossary entry were added (#40).
+
 ### Fixed
 - The install guide's Part 1 now matches TrueNAS 25.10, after the first tester run: the
   new user form (four Allow Access boxes, no Shell field), the privilege's Local

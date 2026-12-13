@@ -81,7 +81,7 @@ Your own browser takes the same route when you sign in with your passkey, to app
 - **An edge**: something that gives the server a public HTTPS address. Either:
   - **A) a free Cloudflare account** with your domain on Cloudflare (recommended for most people; no VPS, no open ports at home), or
   - **B) your own reverse proxy** (Caddy, nginx or Traefik) on a VPS or router with a public address and a certificate.
-- **A device that can hold a passkey**: a phone (iOS 16 or Android 9 and later), a laptop with Touch ID, Windows Hello or a password manager that stores passkeys, or a hardware security key.
+- **A device that can hold a passkey**: a phone (iOS 16 or Android 9 and later), a laptop with Touch ID, Windows Hello or a password manager that stores passkeys, or a hardware security key. A **passkey** is a login your device creates and keeps for one website; you unlock it with your face, fingerprint or screen lock. There is no password to type. See [Part 6](#part-6-enrol-your-passkey) for how it works here.
 - **A claude.ai plan that allows custom connectors.** Anthropic's help article ["Getting started with custom connectors using remote MCP"](https://support.claude.com/en/articles/11175166-getting-started-with-custom-connectors-using-remote-mcp) lists the plans.
 - **Time:** about an hour the first time, most of it in Part 5.
 
@@ -225,7 +225,7 @@ The digest is a fingerprint of the exact image. Pinning both means TrueNAS can n
 services:
   mcp:
     # CHANGE ME: version tag and digest from the release notes
-    image: ghcr.io/corytron/truenas-remote-mcp:v1.0-beta.1@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    image: ghcr.io/corytron/truenas-remote-mcp:v1.0-beta.2   # CHANGE ME: the newest tag from the Releases page
     user: "568:568"
     restart: unless-stopped
     read_only: true
@@ -265,10 +265,10 @@ networks:
 
 | Value | What to put | Why |
 |---|---|---|
-| `image` | `ghcr.io/corytron/truenas-remote-mcp:<tag>@<digest>`, both from the release notes | Pins the exact signed image (D15). |
+| `image` | `ghcr.io/corytron/truenas-remote-mcp:<tag>`, with the **newest** tag from the [Releases](https://github.com/corytron/truenas-remote-mcp/releases) page. Optionally add `@<digest>` from the same release notes to pin the exact signed image (D15). | Tags are never moved, so the tag alone always gets the same image; the digest is a stricter pin. **Do not use an older tag than the guide was written for:** builds before `v1.0-beta.2` cannot be installed this way and stop at once without a log. |
 | `ports` | `<NAS address>:8920:8080`, for example `192.0.2.8:8920:8080` | Publishes the server on port 8920 of that NAS address only. With Cloudflare Tunnel running on the same NAS (Part 5 A) use the NAS's LAN address; with a VPN to a VPS (Part 5 B), the NAS address on that VPN. Avoid `0.0.0.0` (every address). |
 | `TRUENAS_MCP_PUBLIC_URL` | `https://` plus the public name, nothing after it | The address Claude and your browser use. It is the OAuth issuer and the passkey's site name: changing it later means enrolling a new passkey and reconnecting Claude. |
-| `TRUENAS_MCP_NAS_URL` | `wss://<NAS address>/api/current` | Where the server reaches the TrueNAS API. An IP address is fine: the certificate is checked by its fingerprint (Part 4), not by name. If your web interface uses a port other than 443, add it: `wss://192.0.2.8:8443/api/current`. |
+| `TRUENAS_MCP_NAS_URL` | `wss://<NAS address>/api/current` | Where the server reaches the TrueNAS API. An IP address is fine: the certificate is checked by its fingerprint (Part 4), not by name. If your web interface uses a port other than 443, add it: `wss://192.0.2.8:8443/api/current`. To check: **System > General Settings**, **GUI** card, **Web Interface HTTPS Port**. It is often moved when another app (such as a reverse proxy) uses 443. |
 | `TRUENAS_MCP_NAS_FINGERPRINT` | empty for now | Filled in Part 4. |
 | `TRUENAS_MCP_NAS_USER` | `mcp-reader` | The user from Part 1. |
 | `TRUENAS_MCP_NAS_API_KEY` | the key from Part 1, Step 3 | Stored in the app's configuration, which only TrueNAS administrators can see. The server never logs it and removes it from its environment once read. |
@@ -516,24 +516,55 @@ You should see a JSON document containing `"resource":"https://mcp.example.net/m
 
 ## Part 6. Enrol your passkey
 
-While no passkey exists, the server prints a **one-time setup code** to its log at every start. The code lets exactly one person (you) create the first passkey; after that, enrolment closes (§3.5, D23).
+The server has no passwords. You sign in to its pages (to approve Claude and to manage connections) with a **passkey**: a login your device creates and keeps for this one website, unlocked with Face ID, Touch ID, Windows Hello, your phone's screen lock, or a touch on a security key.
 
-1. Open the log ([Reading the app's log](#reading-the-apps-log)) and find the plain line:
+### How it works (read this first)
+
+There are two different things in this part. Do not mix them up:
+
+| | The **one-time setup code** | Your **passkey** |
+|---|---|---|
+| What it is | 16 characters such as `ABCD-EFGH-IJKL-MNOP`, printed in the app's log | A login your device creates and stores for you |
+| Where it goes | You type it **into the server's web page**, once | Your browser creates it and saves it **by itself** in Apple Passwords / iCloud Keychain, Google Password Manager, 1Password, Windows Hello or your security key |
+| What it does | Proves to the server that you are the owner (only someone who can read the NAS log has it) | Signs you in from then on |
+| How long it lasts | 15 minutes, one use; useless once a passkey exists | Until you remove it |
+
+> **Important:** the setup code is **not** a password-manager "setup key" or a two-factor (authenticator, TOTP) code. Do not enter it in Apple Passwords, Google Authenticator or any other app. Assistants such as Siri may suggest that; it is the wrong path here. You only ever type it into the page in step 3 below.
+
+### Enrol
+
+1. **Get a fresh code.** Restart the app (**Apps > Installed**, the restart icon on the row), then open its log ([Reading the app's log](#reading-the-apps-log)) and find the plain line:
 
    `passkey: no passkey enrolled. One-time setup code (valid 15m0s): ABCD-EFGH-IJKL-MNOP`
 
-   The code is 16 characters in four groups. It is valid for **15 minutes** from the start shown in the log, and only once. If it has expired, restart the app (**Apps > Installed**, the restart icon on the row) and read the new code.
-2. On the device that will hold the passkey, open `https://mcp.example.net/sessions`. You are sent to the sign-in page.
+   The 15 minutes start at that restart, so carry on straight away. Every restart prints a new code while no passkey exists.
+2. **On the device that should hold the passkey** (your phone or computer), open `https://mcp.example.net/sessions` in its normal browser (Safari, Chrome, Edge, Firefox).
 
    You should now see **Set up your passkey** and "No passkey is enrolled yet. Enter the one-time setup code from this server's log."
-3. Type the code and click **Create passkey**.
-4. Your device asks to create a passkey for `mcp.example.net` (Face ID, Touch ID, Windows Hello, your phone's screen lock, or touching your security key). Accept.
+3. **Type the code into that page** and click **Create passkey**.
+4. **Your device now offers to save a passkey** for `mcp.example.net`. On a Mac or iPhone it says something like "Save a passkey for mcp.example.net?"; on Windows, Windows Hello asks; with a security key, it asks you to touch the key. Confirm with Face ID, Touch ID, your PIN or a touch.
 
-You should now see the **Connected apps** page with "No connected apps." and, under **Passkeys**, one row. The log shows `passkey: credential enrolled`.
+You should now see the **Connected apps** page with "No connected apps." and, under **Passkeys**, one row. The log shows `passkey: credential enrolled`. In Apple Passwords (or your password manager) you will find a new passkey for `mcp.example.net`; you never need to open it.
 
-> **Important:** add a second passkey now (a second device, or a security key you keep safe): on `/sessions`, click **Add another passkey**; you confirm with the first passkey, then create the new one. If your only passkey is lost, the only way back in is `passkey reset` (Part 9).
+Enrolment is now closed: the setup code stops working, and no new code is printed at start. Further passkeys can only be added by someone already signed in (below).
+
+*Checked on a live system by a tester (Mac, Safari, Apple Passwords).*
 
 <!-- screenshot: the Set up your passkey page -->
+
+### Add a second passkey (recommended)
+
+If your only passkey is lost, the only way back in is `passkey reset` (Part 9), which also means enrolling again. Add a second one now:
+
+1. On `/sessions`, click **Add another passkey**.
+2. Confirm with your **first** passkey (the server asks for a fresh sign-in before it lets anyone add one).
+3. Create the new passkey on the other device or security key.
+
+> **Important:** passkeys **sync** within one ecosystem. A passkey saved in iCloud Keychain on your Mac is the same passkey on your iPhone and iPad: that is not a second passkey, and the **Synced** column on `/sessions` shows it. For a real backup, use a different ecosystem (for example Google Password Manager, 1Password or Windows Hello) or a hardware security key you keep somewhere safe.
+
+### Signing in later
+
+Whenever the server needs you (approving Claude in Part 7, opening `/sessions`), the page shows **Sign in with a passkey**. Click it and confirm with Face ID, Touch ID or your PIN; your device picks the right passkey by itself. Nothing to type.
 
 ## Part 7. Connect Claude
 
@@ -585,6 +616,16 @@ Alert levels are explained to Claude with a rank (§5):
 - "Summarise my TrueNAS alerts in one line each and tell me which need action today."
 - "Which apps have a new version, and which only a newer image?"
 - For a scheduled task: "Call get_changes with the cursor from your last run (or none the first time). Tell me only about new alerts at WARNING or above and new app versions. Keep the new cursor for next time."
+
+### Let Claude tell you when something changes (scheduled routine)
+
+This is what the server is built for: a scheduled Claude task that checks every so often and messages you only when something is new.
+
+1. In the connector's settings (**Settings > Connectors**, or **Connections** in the Claude desktop app), set the three tools to **Always allow**. A scheduled task cannot stop and wait for your click. All three tools only read.
+2. Ask Claude to set up a routine, for example: "Check the TrueNAS connector every hour and tell me when an alert appears, changes level or clears, and when an app gets an update." Claude may offer the schedule itself after the first test.
+3. **Every hour** is a good default: `get_changes` returns only what changed, so a quiet hour costs almost nothing and you hear nothing. An alert you already know about (a degraded pool you are handling, say) is reported once, and again only when it changes or clears. App updates appear within the hour of TrueNAS noticing them; TrueNAS itself checks once a day.
+
+*Checked with the Claude desktop app by a tester.*
 
 Alert text comes from other software, so the server strips HTML and caps its length, and hands it to Claude as data, not instructions (D17).
 
@@ -666,6 +707,8 @@ Start with the app's log ([Reading the app's log](#reading-the-apps-log)). If th
 
 | Where | What you see | What it means and what to do |
 |---|---|---|
+| **Apps** | The app starts and stops by itself, and **Logs** shows nothing | The container exits at once, so there is no log to show. Check the `image` tag first: it must be `v1.0-beta.2` or newer (older builds expect key files and stop immediately). Then check the YAML for two settings on one line or a setting listed twice (the later one wins). |
+| Siri, Apple Passwords or an authenticator app | It asks for a "setup key" or offers to add a verification code | Wrong place. The one-time setup code is typed into the server's **Set up your passkey** page only (Part 6). The passkey itself is created and saved by your browser. |
 | Log, at start | `configuration error: TRUENAS_MCP_PUBLIC_URL is required` (or `TRUENAS_MCP_NAS_URL is required`) | The line is missing or empty in the YAML. Edit the app and fill it in (Part 3). |
 | Log, at start | `configuration error: TRUENAS_MCP_PUBLIC_URL must be an https origin without a path` | It must be exactly `https://mcp.example.net`: `https`, no `/mcp`, no trailing path. |
 | Log, at start | `configuration error: TRUENAS_MCP_NAS_URL must start with wss://` | Use `wss://192.0.2.8/api/current`, not `https://` or `ws://`. |
@@ -755,7 +798,7 @@ Start with the app's log ([Reading the app's log](#reading-the-apps-log)). If th
 - **Fingerprint (SHA-256):** a 64-character code that identifies one certificate.
 - **MCP (Model Context Protocol):** the standard by which an assistant calls tools on another system.
 - **OAuth:** the standard by which you let an app (Claude) use a service on your behalf without giving it your login; you approve once, and it gets tokens.
-- **Passkey:** a login stored on your device and unlocked by fingerprint, face, PIN or a security key touch; tied to one site name, so it cannot be phished to another.
+- **Passkey:** a login stored on your device and unlocked by fingerprint, face, PIN or a security key touch; tied to one site name, so it cannot be phished to another. Your browser creates and saves it for you; it is not the same as the one-time setup code, which you type into the server's page once to create the first passkey.
 - **Privilege:** a TrueNAS permission set given to a group, made of roles.
 - **Reverse proxy:** a web server that holds the certificate and forwards requests to an app behind it.
 - **Role:** a named TrueNAS permission, such as `ALERT_LIST_READ` (read alerts) or `APPS_READ` (read apps).
