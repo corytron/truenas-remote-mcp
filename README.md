@@ -59,7 +59,7 @@ Follow **[docs/install.md](docs/install.md)**. In short:
 3. **Apps > Discover Apps > Custom App ⋮ > Install via YAML**: paste the guide's YAML with your image digest, addresses and key.
 4. Read the NAS certificate fingerprint from the app's log, check it in your browser, paste it in.
 5. Give the app a public HTTPS name (Cloudflare Tunnel or your proxy), with the API paths limited to Anthropic's addresses.
-6. Enrol your passkey with the one-time code from the log, then add `https://mcp.example.net/mcp` as a custom connector in claude.ai.
+6. Enrol your passkey: type the one-time code from the log into the server's setup page (not into a password app), and let your device save the passkey; then add `https://mcp.example.net/mcp` as a custom connector in claude.ai.
 
 Images: `ghcr.io/corytron/truenas-remote-mcp`, `linux/amd64` and `linux/arm64`, signed with cosign. Each release's notes give the tag and digest.
 
