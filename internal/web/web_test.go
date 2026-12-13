@@ -18,7 +18,7 @@ func TestAssetHandler(t *testing.T) {
 		"/favicon.svg":          "image/svg+xml",
 	} {
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, httptest.NewRequest("GET", p+"?v=x", nil))
+		h.ServeHTTP(w, httptest.NewRequest("GET", p+"?v="+assets[p].hash, nil))
 		if w.Code != 200 || w.Header().Get("Content-Type") != ct || w.Header().Get("X-Content-Type-Options") != "nosniff" ||
 			!strings.Contains(w.Header().Get("Cache-Control"), "max-age=31536000") || w.Body.Len() == 0 {
 			t.Errorf("%s: %d %v", p, w.Code, w.Header())
@@ -101,5 +101,26 @@ func TestPagesRender(t *testing.T) {
 	var s *Site
 	if err := s.Render(&bytes.Buffer{}, "error", "x", false); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAssetCacheNeedsCurrentHash(t *testing.T) {
+	for _, q := range []string{"", "?v=deadbeef", "?v="} {
+		w := httptest.NewRecorder()
+		AssetHandler().ServeHTTP(w, httptest.NewRequest("GET", "/assets/app.css"+q, nil))
+		if w.Code != 200 || w.Header().Get("Cache-Control") != "no-cache" {
+			t.Errorf("%q: %d %q", q, w.Code, w.Header().Get("Cache-Control"))
+		}
+	}
+}
+
+func TestInitialIsFirstRuneUpper(t *testing.T) {
+	var b bytes.Buffer
+	data := map[string]any{"CSRF": "c", "Items": []sess{{ID: "f", ClientOrigin: "https://éclair.example", Scope: "truenas:read"}}}
+	if err := (&Site{}).Render(&b, "sessions", data, false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), `<span class="avatar" aria-hidden="true">É</span>`) {
+		t.Fatal("initial is not the upper-cased first rune")
 	}
 }

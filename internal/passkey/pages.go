@@ -58,9 +58,13 @@ const say = (m) => { status.textContent = m; };
 // Setup link from the log's QR: /sessions#code=XXXX-XXXX-XXXX-XXXX. Only the
 // exact code format is accepted, and the fragment is dropped at once, before
 // any request, so it does not linger in the address bar or the back entry.
-if (mode === 'setup' && location.hash) {
-  const c = new URLSearchParams(location.hash.slice(1)).get('code');
+const frag = new URLSearchParams(location.hash.slice(1));
+if (frag.has('code')) {
+  // In every mode: an old QR link is wiped from the address bar too.
   history.replaceState(null, '', location.pathname + location.search);
+}
+if (mode === 'setup') {
+  const c = frag.get('code');
   if (c && /^[A-Z2-7]{4}(-[A-Z2-7]{4}){3}$/.test(c)) {
     const input = document.getElementById('code');
     input.value = c;

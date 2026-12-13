@@ -18,6 +18,7 @@ import (
 	"path"
 	"strings"
 	"time"
+	"unicode"
 )
 
 //go:embed assets templates
@@ -90,10 +91,10 @@ func init() {
 			if u, err := url.Parse(s); err == nil && u.Host != "" {
 				s = u.Host
 			}
-			if s == "" {
-				return "?"
+			for _, r := range s {
+				return string(unicode.ToUpper(r))
 			}
-			return strings.ToLower(s[:1])
+			return "?"
 		},
 	}
 	layout := template.Must(template.New("layout.html").Funcs(funcs).ParseFS(files, "templates/layout.html"))
@@ -184,7 +185,13 @@ func AssetHandler() http.Handler {
 		h := w.Header()
 		h.Set("Content-Type", a.ctype)
 		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("Cache-Control", "public, max-age=31536000, immutable")
+		// Long-lived only for the URL the pages use; any other ?v= may be
+		// an old or guessed version and must be revalidated.
+		if r.URL.Query().Get("v") == a.hash {
+			h.Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			h.Set("Cache-Control", "no-cache")
+		}
 		h.Set("ETag", `"`+a.hash+`"`)
 		// An SVG opened directly runs nothing and loads nothing.
 		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
