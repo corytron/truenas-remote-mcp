@@ -112,6 +112,7 @@ type Server struct {
 	refMu   sync.Mutex // serialises refresh grants (single owner, low volume)
 	grace   map[string]*graceEntry
 	log     *slog.Logger
+	seen    sync.Map // client_id -> struct{}: consent already logged
 }
 
 // graceEntry is the in-memory replay of one refresh response. It is never
@@ -512,6 +513,10 @@ func (s *Server) handleConsent(w http.ResponseWriter, r *http.Request) {
 	if r.PostForm.Get("decision") != "approve" {
 		redirectError(w, r, req, s.cfg.Issuer, oerr("access_denied", "the owner denied the request"))
 		return
+	}
+	if _, dup := s.seen.LoadOrStore(client.ID, struct{}{}); !dup {
+		// Lets the owner record the client_id (design §3.2, D26).
+		s.log.Info("oauth: client approved", "client_id", client.ID, "origin", client.Origin)
 	}
 	code := randToken()
 	err := s.cfg.Store.PutCode(CodeRecord{

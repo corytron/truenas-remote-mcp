@@ -1,8 +1,10 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -175,16 +177,49 @@ func TestInternalKeysGeneratedThenReused(t *testing.T) {
 func TestInternalKeyBadFileRefused(t *testing.T) {
 	m, dir := withData(t)
 	p := filepath.Join(dir, "cursor_key")
-	if err := os.WriteFile(p, []byte(strings.Repeat("k", 32)), 0o644); err != nil {
+	if err := os.WriteFile(p, []byte(strings.Repeat("k", 32)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Load(nil, env(m), files(secrets), stat600); err == nil || !strings.Contains(err.Error(), "accessible") {
-		t.Fatalf("group/world-readable accepted: %v", err)
+	os.Chmod(p, 0o666) // WriteFile is subject to umask
+	if _, err := Load(nil, env(m), files(secrets), stat600); err == nil || !strings.Contains(err.Error(), "world-writable") {
+		t.Fatalf("world-writable accepted: %v", err)
 	}
 	os.Chmod(p, 0o600)
 	os.WriteFile(p, []byte("short"), 0o600)
 	if _, err := Load(nil, env(m), files(secrets), stat600); err == nil || !strings.Contains(err.Error(), "shorter") {
 		t.Fatalf("short key accepted: %v", err)
+	}
+}
+
+func TestInternalKeyOwnerMismatchRefused(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := LoadOrCreateKey(dir, "k", 32, 16); err != nil {
+		t.Fatal(err)
+	}
+	old := getuid
+	getuid = func() int { return os.Getuid() + 1 }
+	defer func() { getuid = old }()
+	if _, err := LoadOrCreateKey(dir, "k", 32, 16); err == nil || !strings.Contains(err.Error(), "owned by") {
+		t.Fatalf("owner mismatch accepted: %v", err)
+	}
+}
+
+func TestInternalKeyGroupReadableWarnedNotRefused(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "k")
+	os.WriteFile(p, []byte(strings.Repeat("k", 32)), 0o600)
+	os.Chmod(p, 0o640)
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(old)
+	for range 2 {
+		if b, err := LoadOrCreateKey(dir, "k", 32, 16); err != nil || len(b) != 32 {
+			t.Fatalf("group-readable refused: %v", err)
+		}
+	}
+	if n := strings.Count(buf.String(), "level=WARN"); n != 1 || !strings.Contains(buf.String(), p) || !strings.Contains(buf.String(), "0640") {
+		t.Fatalf("want one warning naming path and mode, got %q", buf.String())
 	}
 }
 

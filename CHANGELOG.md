@@ -15,6 +15,9 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
   with both edge options (Cloudflare Tunnel or your own proxy), updating,
   uninstalling and a troubleshooting table. The README was rewritten (#31).
 
+### Fixed
+- The claude.ai connector can now connect (any claude.ai client_id is accepted, with its callback pinned), and generated key files no longer stop the app from starting on TrueNAS datasets with inherited ACL permissions (#35).
+
 ### Changed
 - The repository now has a changelog, contributing and security pages, issue
   forms, and a CI split into named jobs; release notes are written from this

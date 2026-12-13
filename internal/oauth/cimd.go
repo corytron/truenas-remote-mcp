@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	pathpkg "path"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,8 +25,8 @@ import (
 // CIMDConfig configures Client ID Metadata Document resolution (design §3.2).
 type CIMDConfig struct {
 	// Clients are the exact client_id URLs that may be used (design §3.2).
-	// There is no host-level trust: a different path on an allowed host is
-	// refused before any fetch.
+	// The one exception is claude.ai: any https://claude.ai/<path> is accepted,
+	// but only with ClaudeHostedCallback (see claudeHostedClient, D26).
 	Clients []AllowedClient
 	// LookupNetIP overrides name resolution (tests only).
 	LookupNetIP func(ctx context.Context, host string) ([]netip.Addr, error)
@@ -58,12 +59,11 @@ type AllowedClient struct {
 // ClaudeHostedCallback is the one callback claude.ai's connector uses.
 const ClaudeHostedCallback = "https://claude.ai/api/mcp/auth_callback"
 
-// DefaultClients are the built-in allowlist entries (design §3.2). The
-// hosted claude.ai client_id is a placeholder until captured at first connect
-// (open item O1); replace it with the exact value from the first request.
+// DefaultClients are the built-in exact allowlist entries (design §3.2).
+// claude.ai connector client_ids are not listed: they are matched by host with
+// the pinned callback (claudeHostedClient, D26).
 func DefaultClients() []AllowedClient {
 	return []AllowedClient{
-		{ID: "https://claude.ai/oauth/PLACEHOLDER-captured-at-first-connect-O1", RedirectURIs: []string{ClaudeHostedCallback}},
 		{ID: "https://claude.ai/oauth/claude-code-client-metadata", RedirectURIs: []string{"http://localhost/callback", "http://127.0.0.1/callback"}},
 	}
 }
@@ -175,7 +175,35 @@ func newCIMDResolver(cfg CIMDConfig) *cimdResolver {
 	}
 }
 
-// allowed finds the exact allowlist entry for id and syntax-checks the URL.
+// claudeHostedClient reports whether id is https://claude.ai/<path>: host
+// exactly claude.ai, no port, userinfo, query, fragment, percent-escapes,
+// backslashes or control characters, and a normalised path (no "." or ".."
+// segments, no empty segments). Such a client is only ever accepted with the
+// pinned ClaudeHostedCallback, so its codes can only go back to claude.ai (D26).
+func claudeHostedClient(id string) bool {
+	const prefix = "https://claude.ai/"
+	if !strings.HasPrefix(id, prefix) || len(id) == len(prefix) ||
+		strings.ContainsFunc(id, func(r rune) bool {
+			return r <= 0x20 || r == 0x7f || r == '%' || r == '\\' || r == '?' || r == '#' || r == '@'
+		}) {
+		return false
+	}
+	path := id[len(prefix)-1:]
+	if path != pathpkg.Clean(path) && path != pathpkg.Clean(path)+"/" {
+		return false
+	}
+	for _, seg := range strings.Split(path[1:], "/") {
+		if seg == "." || seg == ".." {
+			return false
+		}
+	}
+	u, err := url.Parse(id)
+	return err == nil && u.Scheme == "https" && u.Host == "claude.ai" && u.User == nil && u.Port() == "" &&
+		u.RawQuery == "" && u.Fragment == "" && u.EscapedPath() == path
+}
+
+// allowed finds the allowlist entry for id (exact match first, then the
+// claude.ai host rule) and syntax-checks the URL.
 func (r *cimdResolver) allowed(id string) (*url.URL, AllowedClient, error) {
 	var ent AllowedClient
 	found := false
@@ -184,6 +212,9 @@ func (r *cimdResolver) allowed(id string) (*url.URL, AllowedClient, error) {
 			ent, found = c, true
 			break
 		}
+	}
+	if !found && claudeHostedClient(id) {
+		ent, found = AllowedClient{ID: id, RedirectURIs: []string{ClaudeHostedCallback}}, true
 	}
 	if !found {
 		return nil, ent, errNotAllowed

@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -145,5 +146,47 @@ func TestCacheTTLAndRedirectMatch(t *testing.T) {
 		if redirectMatches(reg, got) != want {
 			t.Errorf("redirectMatches(%q) want %v", got, want)
 		}
+	}
+}
+
+func TestClaudeHostedClientsPinnedCallback(t *testing.T) {
+	r := newCIMDResolver(CIMDConfig{Clients: DefaultClients()})
+	for _, id := range []string{
+		"https://claude.ai/oauth/abc123", "https://claude.ai/a", "https://claude.ai/.well-known/x.json", "https://claude.ai/a/b/",
+	} {
+		u, ent, err := r.allowed(id)
+		if err != nil || u.Host != "claude.ai" {
+			t.Fatalf("%s refused: %v", id, err)
+		}
+		if len(ent.RedirectURIs) != 1 || ent.RedirectURIs[0] != ClaudeHostedCallback {
+			t.Fatalf("%s: not pinned to the callback: %v", id, ent.RedirectURIs)
+		}
+		if !redirectMatches(ent.RedirectURIs, ClaudeHostedCallback) {
+			t.Fatalf("%s: pinned callback not accepted", id)
+		}
+		for _, ru := range []string{
+			"https://claude.ai/other", "https://evil.example/api/mcp/auth_callback", "http://claude.ai/api/mcp/auth_callback",
+			ClaudeHostedCallback + "?x=1", ClaudeHostedCallback + "/", "http://localhost/callback", "https://claude.ai/api/mcp/auth_callback#f",
+		} {
+			if redirectMatches(ent.RedirectURIs, ru) {
+				t.Fatalf("%s: accepted redirect %s", id, ru)
+			}
+		}
+	}
+	for _, id := range []string{
+		"https://claude.ai.evil.com/oauth/x", "https://evil.com/claude.ai", "https://evil.com/https://claude.ai/x",
+		"https://user@claude.ai/oauth/x", "https://claude.ai@evil.com/x", "https://claude.ai:443/oauth/x", "https://claude.ai:8443/x",
+		"https://claude.ai/%2e%2e/x", "https://claude.ai/a/%2E%2E/x", "https://claude.ai/a/../x", "https://claude.ai/./x", "https://claude.ai//x",
+		"https://Claude.AI/oauth/x", "https://CLAUDE.AI/oauth/x", "http://claude.ai/oauth/x", "https://claude.ai", "https://claude.ai/",
+		"https://claude.ai/x?y=1", "https://claude.ai/x#f", "https://claude.ai/x\\y", "https://claude.ai/x y", "https://claude.ai/x\n",
+	} {
+		if _, _, err := r.allowed(id); !errors.Is(err, errNotAllowed) {
+			t.Errorf("%q: want refused, got %v", id, err)
+		}
+	}
+	// Claude Code's exact entry keeps its own loopback redirects.
+	_, ent, err := r.allowed("https://claude.ai/oauth/claude-code-client-metadata")
+	if err != nil || slices.Contains(ent.RedirectURIs, ClaudeHostedCallback) {
+		t.Fatalf("claude code entry: %v %v", ent, err)
 	}
 }
