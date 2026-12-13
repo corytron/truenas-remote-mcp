@@ -44,7 +44,7 @@ Claude ──HTTPS──> edge (Cloudflare Tunnel or your proxy) ──> app on 
 - a device that holds a passkey (phone, laptop, or security key)
 - a claude.ai plan with custom connectors
 
-No shell is needed: the whole install is done in web pages.
+No SSH is needed: the whole install is done in the TrueNAS web interface, including one command in its built-in **System > Shell** page.
 
 ### Limits
 

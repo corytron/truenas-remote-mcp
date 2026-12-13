@@ -9,6 +9,13 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ## Unreleased
 
+### Fixed
+- The install guide's Part 1 now matches TrueNAS 25.10, after the first tester run: the
+  new user form (four Allow Access boxes, no Shell field), the privilege's Local
+  Groups step with a check, and the API key made with one command in System > Shell,
+  since the web forms cannot create a key for a non-administrator user. Two
+  troubleshooting rows were added (#40).
+
 ## 1.0 beta 2 (2026-12-13)
 
 The install can now be done entirely in the TrueNAS web interface, following the new install guide.
