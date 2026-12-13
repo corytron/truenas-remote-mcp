@@ -230,15 +230,22 @@ Official MCP Go SDK (`modelcontextprotocol/go-sdk`, pinned v1.9.x), streamable H
 Issue first → branch from `main` named with the issue number → PR with "Closes #N", auto-merge armed. Never push to `main`. Small working steps; `tools/check.sh` before each commit.
 
 ### 9.2 CI
-- **One job, "Checks",** grows as code lands: private-data and secret scan (gitleaks), then `gofmt`, `go vet`, staticcheck, govulncheck, `go test` (with short fuzz).
-- **A second job, "Image"** (separate so "Checks" keeps its name for branch protection): builds the image without pushing, then Trivy (HIGH and CRITICAL with a fix fail the job).
-- Dependabot for Go modules, the base image and Actions.
+- **Named jobs, one per concern,** so a failure names its cause. Each runs a part of `tools/check.sh`, which runs all of them locally (`tools/check.sh [secrets|go|workflows|changelog]`):
+  - **"Go checks"**: `gofmt`, `go vet`, staticcheck, `govulncheck`, `go test`, a short fuzz run, and the CHANGELOG format check.
+  - **"Secrets and private data"**: gitleaks over the tree and the whole history, and the private-address rules.
+  - **"Workflow lint"**: actionlint (version and sha256 pinned), over `.github/workflows/`.
+  - **"Image"**: builds the image without pushing, then Trivy (HIGH and CRITICAL with a fix fail the job).
+  - **"Checks"**: an aggregate that `needs:` all of the above and is green only when each succeeded. It keeps the context branch protection first required; the owner may require the four named jobs, or `Checks` alone.
+- Every action is pinned by commit SHA with the version in a comment, and each job declares the least `permissions:`.
+- Automation: Dependabot for Go modules, the base image and Actions (7-day cooldown on Actions); `labels.yml` syncs `.github/labels.json` and never deletes; `dependabot-auto-merge.yml` arms auto-merge for Actions pin updates only; CodeQL default setup, `scorecard.yml`, and `code-scanning-triage.yml`, which keeps one `security` issue in step with main's open alerts.
 
 ### 9.3 Release
-- On a `vX.Y` tag (prereleases `vX.Y-beta.N`, never moved), with a codename per X.Y (`.github/codenames.json`; the release notes open with the name's meaning from `.github/codename-notes.json`; no entry means no heading). `.github/workflows/release.yml`, every action pinned by SHA, `permissions: {}` at top and minimal per job:
-  1. **Scan** (`contents: read`): build the image and run Trivy (HIGH and CRITICAL with a fix fail the release); nothing is pushed before this passes.
-  2. **Publish** (`packages: write`, `id-token: write`): buildx amd64 + arm64 with max-mode provenance, pushed to `ghcr.io/corytron/truenas-remote-mcp` as `vX.Y`, plus `latest` only for non-prereleases. Syft writes an SPDX SBOM, attached with `cosign attest`; the digest is signed with cosign keyless (GitHub OIDC). The signing identity is the `release.yml` workflow on a `v*` tag (README shows the verify command).
-  3. **Release** (`contents: write`): `gh release create --verify-tag --generate-notes` (`--prerelease` for tags with a suffix), notes carry the codename block and the image digest.
+- On a `vX.Y` tag (prereleases `vX.Y-beta.N`, never moved), with a codename per X.Y (`.github/codenames.json`; the release notes open with the name's meaning from `.github/codename-notes.json`; no entry means no codename). `.github/workflows/release.yml`, every action pinned by SHA, `permissions: {}` at top and minimal per job:
+  1. **Scan** (`contents: read`): first a dry run of the title and notes from the CHANGELOG, so a missing entry fails before anything is published; then build the image and run Trivy (HIGH and CRITICAL with a fix fail the release); nothing is pushed before this passes.
+  2. **Publish** (`packages: write`, `id-token: write`): buildx amd64 + arm64 with max-mode provenance, pushed to `ghcr.io/corytron/truenas-remote-mcp` as `vX.Y`, plus `latest` only for non-prereleases. Syft writes an SPDX SBOM, attached with `cosign attest`; the digest is signed with cosign keyless (GitHub OIDC). The signing identity is the `release.yml` workflow on a `v*` tag.
+  3. **Release** (`contents: write`): `gh release create --verify-tag` (`--prerelease --latest=false` for tags with a suffix), with the title and body from the CHANGELOG (below).
+- **Release notes come from `CHANGELOG.md`, never from GitHub's generated list.** `tools/changelog` (Go, standard library only, tested) has three commands: `check` (format; every X.Y has a codename and a codename note), `title` and `notes`. The entry for a tag is the `## X.Y (date)` or `## X.Y beta N (date)` section with that title; when there is none, the `## Unreleased` section is used, and an empty one is refused. `.github/release-notes.md` (releases) and `.github/prerelease-notes.md` (tags with a suffix) are the templates: the codename block, the date, the entry, install and roll-back pointers, and a `cosign verify` block naming the image digest and the `release.yml` identity. `.github/release.yml` only categorises GitHub's optional generated notes by label and is not used by the workflow.
+- **Title:** `X.Y "Codename"` for a release and `X.Y beta N "Codename"` for a prerelease (no codename, no quoted part). Unlike the Control4 references there is no build number: an image is identified by its tag and digest, which the notes carry.
 - The GHCR package is public (D1); first publish creates it private, so the owner sets it public once.
 
 ### 9.4 Private data

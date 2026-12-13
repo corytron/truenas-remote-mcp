@@ -1,0 +1,51 @@
+# Changelog
+
+Every release of truenas-remote-mcp, newest first, with what changed since
+the one before it, written for the people who run it. A version X.Y is the
+GitHub release tagged `vX.Y` (a prerelease for testers is `vX.Y-beta.N`) and
+has its own codename, which every build of it keeps. `## Unreleased` collects
+what the next release changes. The Release workflow writes each GitHub release
+from the entry that matches its tag (`tools/changelog`, design §9.3).
+
+## Unreleased
+
+### Changed
+- The repository now has a changelog, contributing and security pages, issue
+  forms, and a CI split into named jobs; release notes are written from this
+  file (#29).
+
+## 1.0 beta 1 (2026-12-13)
+
+The first prerelease: everything v1 is meant to do, for testing on one
+TrueNAS SCALE 25.10 system. Nothing here has run for long yet.
+
+### Added
+- A remote MCP server for TrueNAS SCALE that Claude connectors, scheduled
+  routines and Claude Code can reach over the internet. It talks to the
+  TrueNAS API with a read-only key and reconnects by itself when the link
+  drops (#3).
+- Three read-only tools: `list_alerts` (every current alert, with its level
+  ranked 1 to 7 and explained), `list_app_updates` (installed apps with a new
+  catalog version or a newer container image) and `get_changes(cursor)` (only
+  what is new or resolved since the last call, so a scheduled assistant
+  messages you only when something changed). When TrueNAS cannot be reached,
+  the tools say so instead of returning old data (#4, #6).
+- OAuth 2.1 sign-in built in: client metadata documents, PKCE, rotating
+  refresh tokens with reuse detection, and revoking a login from the owner
+  page or the command line (#5).
+- Passkey login for the owner, server-side sessions, a page listing and
+  revoking sessions, and command-line recovery (`revoke --all`, passkey
+  reset) (#5).
+- A container image for amd64 and arm64 on GHCR, signed with cosign, with an
+  SPDX SBOM and build provenance, and deploy templates for a TrueNAS custom
+  app behind a reverse proxy (#7).
+- A change tracker whose behaviour is also checked by a GPU Monte Carlo
+  simulation against the Go implementation (#4).
+
+### Security
+- The restricted TrueNAS role was proved on a real TrueNAS 25.10: the API key
+  can read alerts and apps and nothing else (#8).
+- Alert and app text is treated as untrusted: markup and control characters
+  are removed before it reaches the assistant (#6).
+- Findings from the reviews of the TrueNAS client, the OAuth core and the
+  passkey code were fixed before release (#13, #18, #22).

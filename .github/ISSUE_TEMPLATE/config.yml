@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions and help
+    url: https://github.com/corytron/truenas-remote-mcp/discussions
+    about: How-to questions, install and connector troubles that are not clearly a bug, and anything you want to talk through.
+  - name: Security problem
+    url: https://github.com/corytron/truenas-remote-mcp/security/advisories/new
+    about: Report a vulnerability privately (see SECURITY.md); do not open a public issue for it.

@@ -1,4 +1,8 @@
 name: CI
+# Design §9.2. Each concern is its own job, so a failure names its cause; every job
+# runs a part of tools/check.sh, which runs all of them locally. The final job,
+# "Checks", is green only when every other job is: it keeps the context that branch
+# protection has always required.
 on:
   pull_request:
   push:
@@ -6,8 +10,22 @@ on:
 permissions:
   contents: read
 jobs:
-  checks:
-    name: Checks
+  go:
+    name: Go checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: gofmt, vet, staticcheck, test, govulncheck, short fuzz, changelog
+        run: tools/check.sh go changelog
+  secrets:
+    name: Secrets and private data
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -15,18 +33,33 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: true
       - name: Install gitleaks
         env:
           GITLEAKS_VERSION: 8.30.1
         run: |
-          curl -sSfL -o /tmp/gl.tgz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          tar -xzf /tmp/gl.tgz -C /tmp gitleaks && sudo install /tmp/gitleaks /usr/local/bin/gitleaks
-      - name: Run the repository checks
-        run: tools/check.sh
+          curl -sSfL -o "$RUNNER_TEMP/gl.tgz" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          tar -xzf "$RUNNER_TEMP/gl.tgz" -C "$RUNNER_TEMP" gitleaks && sudo install "$RUNNER_TEMP/gitleaks" /usr/local/bin/gitleaks
+      - name: gitleaks over the tree and the history, and the private-address rules
+        run: tools/check.sh secrets
+  workflows:
+    name: Workflow lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install actionlint (pinned by version and sha256)
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          f="$RUNNER_TEMP/actionlint.tgz"
+          curl -sSfL -o "$f" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  $f" | sha256sum -c -
+          tar -xzf "$f" -C "$RUNNER_TEMP" actionlint && sudo install "$RUNNER_TEMP/actionlint" /usr/local/bin/actionlint
+      - name: actionlint
+        run: tools/check.sh workflows
   image:
     name: Image
     runs-on: ubuntu-latest
@@ -43,3 +76,19 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: "1"
+  checks:
+    name: Checks
+    needs: [go, secrets, workflows, image]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every job above succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "job results: $RESULTS"
+          for r in $RESULTS; do
+            [ "$r" = success ] || { echo "a required job did not succeed"; exit 1; }
+          done

@@ -1,5 +1,7 @@
 name: Release
-# Design §9.3. Runs on version tags only; never creates a tag itself.
+# Design §9.3. Runs on version tags only; never creates a tag itself. The GitHub
+# Release's title and notes come from CHANGELOG.md (tools/changelog), not from
+# GitHub's generated list.
 on:
   push:
     tags: ["v*"]
@@ -17,6 +19,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: The CHANGELOG can produce this release's title and notes
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          go run ./tools/changelog title -tag "$GITHUB_REF_NAME"
+          go run ./tools/changelog notes -tag "$GITHUB_REF_NAME" -date "$(date -u +%F)" -image "$IMAGE" -digest sha256:0 -repo "$REPO" >/dev/null
       - name: Build (no push)
         run: docker build -t scan:release --build-arg VERSION="$GITHUB_REF_NAME" --build-arg COMMIT="$GITHUB_SHA" .
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
@@ -93,19 +105,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Create the release
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Create the release (title and notes from CHANGELOG.md)
         env:
           GH_TOKEN: ${{ github.token }}
           DIGEST: ${{ needs.publish.outputs.digest }}
+          REPO: ${{ github.repository }}
         run: |
-          xy=$(echo "$GITHUB_REF_NAME" | sed -E 's/^v([0-9]+\.[0-9]+).*/\1/')
-          name=$(jq -r --arg k "$xy" '.[$k] // empty' .github/codenames.json)
-          : > notes.md
-          if [ -n "$name" ]; then
-            meaning=$(jq -r --arg k "$name" '.[$k] // empty' .github/codename-notes.json)
-            printf '## %s\n\n%s\n\n' "$name" "$meaning" >> notes.md
-          fi
-          printf 'Image: `%s@%s` (cosign keyless signature, SPDX SBOM and provenance attached).\n\n' "$IMAGE" "$DIGEST" >> notes.md
+          title=$(go run ./tools/changelog title -tag "$GITHUB_REF_NAME")
+          go run ./tools/changelog notes -tag "$GITHUB_REF_NAME" -date "$(date -u +%F)" \
+            -image "$IMAGE" -digest "$DIGEST" -repo "$REPO" > notes.md
           flags=""
-          case "$GITHUB_REF_NAME" in *-*) flags="--prerelease" ;; esac
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --notes-file notes.md $flags
+          case "$GITHUB_REF_NAME" in *-*) flags="--prerelease --latest=false" ;; esac
+          # shellcheck disable=SC2086
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$title" --notes-file notes.md $flags
