@@ -42,6 +42,9 @@ var methodRole = map[string]string{
 	"app.upgrade_summary": RoleAppsRead,
 	"app.upgrade":         RoleAppsWrite,
 	"app.pull_images":     RoleAppsWrite,
+	"app.start":           RoleAppsWrite,
+	"app.stop":            RoleAppsWrite,
+	"app.redeploy":        RoleAppsWrite,
 	"core.get_jobs":       "",
 
 	// Health reads (D30).
@@ -101,7 +104,7 @@ func healthReply(method string, params []json.RawMessage) (any, bool) {
 	return nil, false
 }
 
-// Call is one recorded write (app.upgrade or app.pull_images).
+// Call is one recorded write (app.upgrade, app.pull_images, app.start, app.stop or app.redeploy).
 type Call struct {
 	Method string
 	Params []json.RawMessage
@@ -448,7 +451,17 @@ func (s *Server) ApplyUpdate(name string) {
 	s.mu.Unlock()
 }
 
-// SetJobOutcome sets how the next app.upgrade / app.pull_images jobs end:
+// SetAppState sets an app's state (RUNNING, STOPPED, CRASHED, ...).
+func (s *Server) SetAppState(name, state string) {
+	s.mu.Lock()
+	if a, ok := s.apps[name]; ok {
+		a["state"] = state
+	}
+	s.mu.Unlock()
+}
+
+// SetJobOutcome sets how the next write jobs (app.upgrade, app.pull_images,
+// app.start, app.stop, app.redeploy) end:
 // "SUCCESS" (default; the update is applied), "FAILED" (with errMsg), or
 // "RUNNING" (the job never finishes).
 func (s *Server) SetJobOutcome(state, errMsg string) {
@@ -493,7 +506,12 @@ func (s *Server) startJobLocked(method string, params []json.RawMessage) int64 {
 	switch s.jobState {
 	case "", "SUCCESS":
 		job["state"] = "SUCCESS"
-		if a, ok := s.apps[name]; ok {
+		if a, ok := s.apps[name]; ok && method == "app.stop" {
+			a["state"] = "STOPPED"
+			a["active_workloads"] = map[string]any{"containers": 0, "container_details": []map[string]any{}}
+		} else if ok && (method == "app.start" || method == "app.redeploy") {
+			a["state"] = "RUNNING"
+		} else if ok {
 			if l, ok := a["latest_version"].(string); ok && method == "app.upgrade" {
 				a["version"], a["human_version"] = l, l+"_1.0"
 				a["upgrade_available"], a["latest_version"] = false, nil
@@ -699,7 +717,7 @@ func (s *Server) dispatch(c *conn, method string, params []json.RawMessage) (any
 			"available_versions_for_upgrade": []map[string]any{{"version": latest, "human_version": latest + "_1.0"}},
 			"changelog":                      "Fixes for " + name,
 		}, nil
-	case "app.upgrade", "app.pull_images":
+	case "app.upgrade", "app.pull_images", "app.start", "app.stop", "app.redeploy":
 		id := s.startJobLocked(method, params)
 		if s.dropWriteReply {
 			return dropReply, nil

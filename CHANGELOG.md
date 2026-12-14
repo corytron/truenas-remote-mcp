@@ -10,6 +10,7 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 ## Unreleased
 
 ### Added
+- `control_app` starts, stops or redeploys one app you name, after a preview. It is off unless you set `TRUENAS_MCP_ENABLE_APP_CONTROL=true`, uses the `APPS_WRITE` role that app updates already need (no new role), and has its own checkbox on the consent page (`truenas:apps:control`), so disconnect and reconnect the connector once after enabling it. It never touches this server's own app; set `TRUENAS_MCP_SELF_APP` so a stopped copy is recognised too (#90).
 - `get_app_logs` reads the newest log lines of one app, for "why is it failing?". It is off unless you set `TRUENAS_MCP_ENABLE_APP_LOGS=true`, needs only the `APPS_READ` role, and has its own checkbox on the consent page (`truenas:apps:logs`), so disconnect and reconnect the connector once after enabling it. Secret-looking values are hidden and the total is capped at 64 KiB, but log text does leave the NAS. The server's own app is refused (#88).
 - Each release is published to the official MCP Registry as `io.github.corytron/truenas-remote-mcp`, so MCP directories and clients can find it (#92).
 

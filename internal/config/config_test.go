@@ -287,3 +287,18 @@ func TestLoadAppLogs(t *testing.T) {
 		t.Fatal("bad value accepted")
 	}
 }
+
+func TestLoadAppControl(t *testing.T) {
+	m := base()
+	if c, err := Load(nil, env(m), files(secrets), stat600); err != nil || c.AppControl {
+		t.Fatalf("default: %+v %v", c, err)
+	}
+	m[EnvAppControl] = "true"
+	if c, err := Load(nil, env(m), files(secrets), stat600); err != nil || !c.AppControl {
+		t.Fatalf("on: %+v %v", c, err)
+	}
+	m[EnvAppControl] = "yes"
+	if _, err := Load(nil, env(m), files(secrets), stat600); err == nil {
+		t.Fatal("bad value accepted")
+	}
+}

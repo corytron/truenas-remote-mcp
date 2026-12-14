@@ -97,15 +97,7 @@ func (l *logTool) register(s *sdk.Server) {
 
 // isSelf reports whether app is the server's own (design §5, D32).
 func (l *logTool) isSelf(app truenas.AppWithContainers) bool {
-	if l.selfApp != "" && app.Name == l.selfApp {
-		return true
-	}
-	for _, c := range app.ActiveWorkloads.ContainerDetails {
-		if strings.HasPrefix(strings.ToLower(c.Image), l.selfImagePfx) {
-			return true
-		}
-	}
-	return false
+	return isSelfApp(app, l.selfApp, l.selfImagePfx)
 }
 
 func (l *logTool) getAppLogs(ctx context.Context, req *sdk.CallToolRequest, in GetAppLogsIn) (*sdk.CallToolResult, GetAppLogsOut, error) {

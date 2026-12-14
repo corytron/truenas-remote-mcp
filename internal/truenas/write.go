@@ -15,11 +15,23 @@ import (
 )
 
 // writeMethods is the complete list of TrueNAS methods that change state
-// which this server may call. Never add app.create, app.delete, app.update,
-// app.stop, app.start, app.rollback or anything outside apps.
+// which this server may call: app.upgrade and app.pull_images for update_app
+// (D27), app.start, app.stop and app.redeploy for control_app (D32). Never
+// add app.create, app.delete, app.update, app.rollback or anything outside
+// apps.
 var writeMethods = map[string]bool{
 	"app.upgrade":     true,
 	"app.pull_images": true,
+	"app.start":       true,
+	"app.stop":        true,
+	"app.redeploy":    true,
+}
+
+// controlMethods maps a control_app action to its job method.
+var controlMethods = map[string]string{
+	"start":    "app.start",
+	"stop":     "app.stop",
+	"redeploy": "app.redeploy",
 }
 
 // ErrWriteRefused is returned by callWrite for a method not in writeMethods.
@@ -78,6 +90,35 @@ func (c *Client) StartPullImages(ctx context.Context, name string) (int64, error
 	return id, err
 }
 
+// StartControl starts app.start, app.stop or app.redeploy (action "start",
+// "stop" or "redeploy") with the app name as the only argument, and returns
+// the job id. Any other action is refused without a call.
+func (c *Client) StartControl(ctx context.Context, action, name string) (int64, error) {
+	var id int64
+	var err error
+	switch action {
+	case "start":
+		err = c.callWrite(ctx, "app.start", []any{name}, &id)
+	case "stop":
+		err = c.callWrite(ctx, "app.stop", []any{name}, &id)
+	case "redeploy":
+		err = c.callWrite(ctx, "app.redeploy", []any{name}, &id)
+	default:
+		err = fmt.Errorf("%w: control action %q", ErrWriteRefused, action)
+	}
+	return id, err
+}
+
+// FindControlJob is FindJob for the job of a control action (a start whose
+// answer was lost).
+func (c *Client) FindControlJob(ctx context.Context, action, name string, since time.Time, poll time.Duration) (Job, error) {
+	m, ok := controlMethods[action]
+	if !ok {
+		return Job{}, fmt.Errorf("%w: control action %q", ErrWriteRefused, action)
+	}
+	return c.FindJob(ctx, m, name, since, poll)
+}
+
 // Job is the part of a core.get_jobs entry the server uses.
 type Job struct {
 	ID          int64             `json:"id"`
@@ -91,7 +132,7 @@ type Job struct {
 // Done reports whether the job reached a final state.
 func (j Job) Done() bool { return j.State == "SUCCESS" || j.State == "FAILED" || j.State == "ABORTED" }
 
-// NotSent reports whether err from StartUpgrade or StartPullImages proves
+// NotSent reports whether err from StartUpgrade, StartPullImages or StartControl proves
 // the request never reached TrueNAS (no connection at call time) or was
 // answered with an error. Any other error is ambiguous: the job may have
 // started, so look it up with FindJob.
