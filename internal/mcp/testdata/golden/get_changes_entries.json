@@ -9,7 +9,7 @@
       "level_meaning": "A failure in progress that needs prompt attention (e.g. a degraded pool)",
       "level_rank": 5,
       "prev_level": "WARNING",
-      "seq": 2,
+      "seq": 4,
       "text": "pool degraded"
     },
     {
@@ -17,14 +17,14 @@
       "at": "2026-12-01T10:01:00Z",
       "kind": "update_new",
       "latest_version": "2.0",
-      "seq": 3,
+      "seq": 5,
       "update_kind": "version"
     },
     {
       "app_name": "app2",
       "at": "2026-12-01T10:01:00Z",
       "kind": "update_new",
-      "seq": 4,
+      "seq": 6,
       "update_kind": "image"
     },
     {
@@ -35,15 +35,34 @@
       "level_meaning": "A failure in progress that needs prompt attention (e.g. a degraded pool)",
       "level_rank": 5,
       "reason": "resolved",
-      "seq": 5
+      "seq": 7
     },
     {
       "app_name": "app1",
       "at": "2026-12-01T10:02:00Z",
       "kind": "update_resolved",
       "latest_version": "2.0",
-      "seq": 6,
+      "seq": 8,
       "update_kind": "version"
+    },
+    {
+      "at": "2026-12-01T10:02:00Z",
+      "fact": "state",
+      "kind": "health_changed",
+      "prev_value": "RUNNING",
+      "seq": 9,
+      "subject": "nextcloud",
+      "type": "app"
+    },
+    {
+      "at": "2026-12-01T10:02:00Z",
+      "fact": "status",
+      "kind": "health_changed",
+      "prev_value": "ONLINE",
+      "seq": 10,
+      "subject": "tank",
+      "type": "pool",
+      "value": "DEGRADED[2J"
     }
   ],
   "cursor": "<cursor>",

@@ -10,6 +10,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/corytron/truenas-remote-mcp/internal/truenas"
 )
 
 var testKey = []byte("0123456789abcdef0123456789abcdef")
@@ -502,5 +505,218 @@ func TestGPUTraces(t *testing.T) {
 	}
 	for _, m := range bad {
 		t.Error(m)
+	}
+}
+
+// genFactTimeline builds random fact observations over a small universe, with
+// random live/not-live steps and random subsets of sources named.
+func genFactTimeline(r *rand.Rand, n int) []Input {
+	srcs := []string{"pool", "snapshot_task", "system", "certificate", "app"}
+	subs := []string{"tank", "apps"}
+	facts := []string{"status", "capacity"}
+	vals := []string{"a", "b", "c"}
+	var out []Input
+	at := int64(1000)
+	for range n {
+		at += int64(r.IntN(3600))
+		in := Input{At: at, Live: r.IntN(5) != 0}
+		for _, s := range srcs {
+			if r.IntN(2) == 0 {
+				continue
+			}
+			in.FactSources = append(in.FactSources, s)
+			for _, sub := range subs {
+				for _, fa := range facts {
+					if r.IntN(2) == 0 {
+						in.Facts = append(in.Facts, Fact{Type: s, Subject: sub, Fact: fa, Value: vals[r.IntN(3)]})
+					}
+				}
+			}
+		}
+		out = append(out, in)
+	}
+	return out
+}
+
+// Invariant with facts: baseline@any seq + journal after it = the live fact
+// view, which the model computes straight from the inputs.
+func TestFactInvariants(t *testing.T) {
+	r := rand.New(rand.NewPCG(31, 64))
+	for tl := range 3000 {
+		var st State
+		live := map[string]Fact{}
+		var journal []Entry
+		type snap struct {
+			b   Baseline
+			seq uint64
+		}
+		snaps := []snap{{*baselineOf(State{}), 0}}
+		for i, in := range genFactTimeline(r, 5+r.IntN(20)) {
+			var es []Entry
+			st, es = Step(st, in)
+			journal = append(journal, es...)
+			if in.Live {
+				named := map[string]bool{}
+				for _, s := range in.FactSources {
+					named[s] = true
+				}
+				for k, f := range live {
+					if named[f.Type] {
+						delete(live, k)
+					}
+				}
+				for _, f := range in.Facts {
+					if named[f.Type] {
+						live[f.Key()] = f
+					}
+				}
+			}
+			want := *baselineOf(State{Facts: live})
+			if got := *baselineOf(st); !reflect.DeepEqual(got.Health, want.Health) {
+				t.Fatalf("tl %d step %d: state facts != model\n got %+v\nwant %+v", tl, i, got.Health, want.Health)
+			}
+			snaps = append(snaps, snap{*baselineOf(st), st.Seq})
+		}
+		want := *baselineOf(State{Facts: live})
+		for _, sn := range snaps {
+			var after []Entry
+			for _, e := range journal {
+				if e.Seq > sn.seq {
+					after = append(after, e)
+				}
+			}
+			if got := Reconstruct(sn.b, after); !reflect.DeepEqual(got.Health, want.Health) {
+				t.Fatalf("tl %d: baseline@%d + journal != live\n got %+v\nwant %+v", tl, sn.seq, got.Health, want.Health)
+			}
+		}
+	}
+}
+
+func TestFactRuleDetails(t *testing.T) {
+	in := Input{At: 5, Live: true, FactSources: []string{"app"}, Facts: []Fact{
+		{Type: "app", Subject: "nextcloud", Fact: "state", Value: "RUNNING"},
+		{Type: "app", Subject: "nextcloud", Fact: "state", Value: "STOPPED"}, // last wins
+		{Type: "pool", Subject: "tank", Fact: "status", Value: "ONLINE"},     // source not named
+		{Type: "app", Subject: "empty", Fact: "state", Value: ""},            // empty = absent
+	}}
+	st, es := Step(State{}, in)
+	if len(es) != 1 || es[0].Kind != HealthChanged || es[0].Value != "STOPPED" || es[0].PrevValue != "" || es[0].FactType != "app" {
+		t.Fatalf("got %+v", es)
+	}
+	if len(st.Facts) != 1 {
+		t.Fatalf("facts %+v", st.Facts)
+	}
+	// Not live: facts ignored.
+	st2, es := Step(st, Input{At: 6, Live: false, Down: true, FactSources: []string{"app"}})
+	if len(es) != 1 || es[0].Kind != NASUnreachable || len(st2.Facts) != 1 {
+		t.Fatalf("not live: %+v %+v", es, st2.Facts)
+	}
+	// Unchanged: nothing.
+	if _, es := Step(st, Input{At: 7, Live: true, FactSources: []string{"app"}, Facts: []Fact{{Type: "app", Subject: "nextcloud", Fact: "state", Value: "STOPPED"}}}); len(es) != 0 {
+		t.Fatalf("unchanged emitted %+v", es)
+	}
+	// First sync journals everything, and a restart through the store keeps facts.
+	s := openAt(t, filepath.Join(t.TempDir(), "c.db"))
+	defer s.Close()
+	if es, err := s.Apply(in); err != nil || len(es) != 1 {
+		t.Fatalf("%v %+v", err, es)
+	}
+	if es, _ := s.Apply(Input{At: 8, Live: true, FactSources: []string{"app"}, Facts: []Fact{{Type: "app", Subject: "nextcloud", Fact: "state", Value: "STOPPED"}}}); len(es) != 0 {
+		t.Fatalf("re-announced %+v", es)
+	}
+	res, _ := s.Changes("")
+	if len(res.Baseline.Health) != 1 || res.Baseline.Health[0].Value != "STOPPED" {
+		t.Fatalf("baseline %+v", res.Baseline.Health)
+	}
+}
+
+func TestBuildInputFacts(t *testing.T) {
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	st := truenas.State{Synced: true, Connected: true}
+	if !st.Live() {
+		t.Skip("cannot build a live State")
+	}
+	end := truenas.Date{Time: time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC)}
+	nv := &struct {
+		Version string `json:"version"`
+	}{"26.04.1"}
+	h := &HealthReads{
+		PoolsOK: true, Pools: []truenas.Pool{
+			{Name: "tank", Status: "ONLINE", Size: 100, Allocated: 90, Scan: &truenas.Scan{Function: "SCRUB", State: "FINISHED", EndTime: end, Errors: 2}},
+			{Name: "apps", Status: "ONLINE", Size: 100, Allocated: 80},
+			{Name: "cold", Status: "ONLINE", Size: 100, Allocated: 79, Scan: &truenas.Scan{Function: "SCRUB", State: "RUNNING", EndTime: end}},
+		},
+		TasksOK: true, Tasks: []truenas.SnapshotTask{{ID: 3, Dataset: "tank/data", State: &truenas.SnapshotTaskState{State: "ERROR"}}, {ID: 4, Dataset: "tank/x"}},
+		SystemOK: true, Reboot: truenas.RebootInfo{Reasons: []truenas.RebootReason{{Code: "X"}}},
+		CertsOK: true, Certs: []truenas.Certificate{
+			{Name: "a", Until: "Mon Jan  4 00:00:00 2027"}, {Name: "b", Until: "Mon Mar  1 00:00:00 2027"},
+			{Name: "c", Until: "Mon Jan  4 00:00:00 2021"}, {Name: "d", Until: "junk"}, {Name: "e", Until: "junk", Expired: true},
+		},
+	}
+	h.Update.Status = &struct {
+		CurrentVersion *struct {
+			Train string `json:"train"`
+		} `json:"current_version"`
+		NewVersion *struct {
+			Version string `json:"version"`
+		} `json:"new_version"`
+	}{NewVersion: nv}
+	in := BuildInput(now, false, nil, st, []truenas.App{{Name: "nextcloud", State: "RUNNING"}}, true, h)
+	got := map[string]string{}
+	for _, f := range in.Facts {
+		got[f.Type+"/"+f.Subject+"/"+f.Fact] = f.Value
+	}
+	want := map[string]string{
+		"app/nextcloud/state": "RUNNING",
+		"pool/tank/status":    "ONLINE", "pool/tank/scrub": "2026-12-01T03:00:00Z errors=2", "pool/tank/capacity": "critical",
+		"pool/apps/status": "ONLINE", "pool/apps/capacity": "high",
+		"pool/cold/status": "ONLINE", "pool/cold/capacity": "normal",
+		"snapshot_task/tank/data#3/state": "error", "snapshot_task/tank/x#4/state": "ok",
+		"system/truenas/update": "26.04.1", "system/truenas/reboot": "required",
+		"certificate/a/expiry": "expiring", "certificate/b/expiry": "ok", "certificate/c/expiry": "expired",
+		"certificate/d/expiry": "unknown", "certificate/e/expiry": "expired",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v\nwant %v", got, want)
+	}
+	if len(in.FactSources) != 5 {
+		t.Fatalf("sources %v", in.FactSources)
+	}
+	// TrueNAS could not check for updates: unknown, not "none".
+	h.Update.Code = "ERROR"
+	for _, f := range BuildInput(now, false, nil, st, nil, false, h).Facts {
+		if f.Fact == "update" && f.Value != "unknown" {
+			t.Fatalf("update with ERROR = %q", f.Value)
+		}
+	}
+	// Failed sources are not named; nil health names only app.
+	in = BuildInput(now, false, nil, st, nil, false, &HealthReads{PoolsOK: true})
+	if !reflect.DeepEqual(in.FactSources, []string{"pool"}) {
+		t.Fatalf("sources %v", in.FactSources)
+	}
+	in = BuildInput(now, false, nil, st, []truenas.App{{Name: "n", State: "S"}}, true, nil)
+	if !reflect.DeepEqual(in.FactSources, []string{"app"}) {
+		t.Fatalf("sources %v", in.FactSources)
+	}
+}
+
+func TestCapacitySamples(t *testing.T) {
+	s := openAt(t, filepath.Join(t.TempDir(), "c.db"))
+	defer s.Close()
+	d0 := time.Date(2025, 1, 1, 23, 0, 0, 0, time.UTC)
+	rec := func(at time.Time, alloc int64) {
+		if err := s.RecordCapacity(at, []CapacitySample{{Pool: "tank", Allocated: alloc, Size: 100}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec(d0, 10)
+	rec(d0.Add(time.Hour*-20), 20) // same UTC day: kept first
+	rec(d0.Add(2*time.Hour), 30)   // next day
+	if cs, _ := s.CapacitySamples(); len(cs) != 2 || cs[0].Allocated != 10 || cs[0].Date != "2025-01-01" || cs[1].Date != "2025-01-02" {
+		t.Fatalf("%+v", cs)
+	}
+	rec(d0.Add(CapacityRetention+48*time.Hour), 40) // prunes the two old days
+	if cs, _ := s.CapacitySamples(); len(cs) != 1 || cs[0].Allocated != 40 {
+		t.Fatalf("%+v", cs)
 	}
 }

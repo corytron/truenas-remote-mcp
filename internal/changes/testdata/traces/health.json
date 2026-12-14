@@ -1,0 +1,265 @@
+{
+ "name": "health",
+ "steps": [
+  {
+   "input": {
+    "at": 1000,
+    "live": true,
+    "fact_sources": [
+     "pool",
+     "app"
+    ],
+    "facts": [
+     {
+      "type": "pool",
+      "subject": "tank",
+      "fact": "status",
+      "value": "ONLINE"
+     },
+     {
+      "type": "pool",
+      "subject": "tank",
+      "fact": "capacity",
+      "value": "normal"
+     },
+     {
+      "type": "app",
+      "subject": "nextcloud",
+      "fact": "state",
+      "value": "RUNNING"
+     }
+    ]
+   },
+   "entries": [
+    {
+     "seq": 1,
+     "at": 1000,
+     "kind": "health_changed",
+     "type": "app",
+     "subject": "nextcloud",
+     "fact": "state",
+     "value": "RUNNING"
+    },
+    {
+     "seq": 2,
+     "at": 1000,
+     "kind": "health_changed",
+     "type": "pool",
+     "subject": "tank",
+     "fact": "capacity",
+     "value": "normal"
+    },
+    {
+     "seq": 3,
+     "at": 1000,
+     "kind": "health_changed",
+     "type": "pool",
+     "subject": "tank",
+     "fact": "status",
+     "value": "ONLINE"
+    }
+   ]
+  },
+  {
+   "input": {
+    "at": 1100,
+    "live": true,
+    "fact_sources": [
+     "system"
+    ],
+    "facts": [
+     {
+      "type": "system",
+      "subject": "truenas",
+      "fact": "update",
+      "value": "none"
+     },
+     {
+      "type": "system",
+      "subject": "truenas",
+      "fact": "reboot",
+      "value": "no"
+     }
+    ]
+   },
+   "entries": [
+    {
+     "seq": 4,
+     "at": 1100,
+     "kind": "health_changed",
+     "type": "system",
+     "subject": "truenas",
+     "fact": "reboot",
+     "value": "no"
+    },
+    {
+     "seq": 5,
+     "at": 1100,
+     "kind": "health_changed",
+     "type": "system",
+     "subject": "truenas",
+     "fact": "update",
+     "value": "none"
+    }
+   ]
+  },
+  {
+   "input": {
+    "at": 1200,
+    "live": true,
+    "fact_sources": [
+     "pool"
+    ],
+    "facts": [
+     {
+      "type": "pool",
+      "subject": "tank",
+      "fact": "status",
+      "value": "DEGRADED"
+     },
+     {
+      "type": "pool",
+      "subject": "tank",
+      "fact": "capacity",
+      "value": "high"
+     }
+    ]
+   },
+   "entries": [
+    {
+     "seq": 6,
+     "at": 1200,
+     "kind": "health_changed",
+     "type": "pool",
+     "subject": "tank",
+     "fact": "capacity",
+     "value": "high",
+     "prev_value": "normal"
+    },
+    {
+     "seq": 7,
+     "at": 1200,
+     "kind": "health_changed",
+     "type": "pool",
+     "subject": "tank",
+     "fact": "status",
+     "value": "DEGRADED",
+     "prev_value": "ONLINE"
+    }
+   ]
+  },
+  {
+   "input": {
+    "at": 1300,
+    "live": true,
+    "fact_sources": [
+     "pool",
+     "app"
+    ],
+    "facts": [
+     {
+      "type": "pool",
+      "subject": "tank",
+      "fact": "status",
+      "value": "DEGRADED"
+     },
+     {
+      "type": "pool",
+      "subject": "tank",
+      "fact": "capacity",
+      "value": "high"
+     },
+     {
+      "type": "pool",
+      "subject": "tank",
+      "fact": "scrub",
+      "value": "2026-12-01T03:00:00Z errors=0"
+     }
+    ]
+   },
+   "entries": [
+    {
+     "seq": 8,
+     "at": 1300,
+     "kind": "health_changed",
+     "type": "app",
+     "subject": "nextcloud",
+     "fact": "state",
+     "prev_value": "RUNNING"
+    },
+    {
+     "seq": 9,
+     "at": 1300,
+     "kind": "health_changed",
+     "type": "pool",
+     "subject": "tank",
+     "fact": "scrub",
+     "value": "2026-12-01T03:00:00Z errors=0"
+    }
+   ]
+  },
+  {
+   "input": {
+    "at": 1400,
+    "live": false,
+    "fact_sources": [
+     "pool"
+    ]
+   },
+   "entries": []
+  },
+  {
+   "input": {
+    "at": 1500,
+    "live": true,
+    "facts": [
+     {
+      "type": "pool",
+      "subject": "tank",
+      "fact": "status",
+      "value": "FAULTED"
+     }
+    ]
+   },
+   "entries": []
+  },
+  {
+   "input": {
+    "at": 1600,
+    "live": true,
+    "fact_sources": [
+     "pool"
+    ]
+   },
+   "entries": [
+    {
+     "seq": 10,
+     "at": 1600,
+     "kind": "health_changed",
+     "type": "pool",
+     "subject": "tank",
+     "fact": "capacity",
+     "prev_value": "high"
+    },
+    {
+     "seq": 11,
+     "at": 1600,
+     "kind": "health_changed",
+     "type": "pool",
+     "subject": "tank",
+     "fact": "scrub",
+     "prev_value": "2026-12-01T03:00:00Z errors=0"
+    },
+    {
+     "seq": 12,
+     "at": 1600,
+     "kind": "health_changed",
+     "type": "pool",
+     "subject": "tank",
+     "fact": "status",
+     "prev_value": "DEGRADED"
+    }
+   ]
+  }
+ ]
+}

@@ -469,9 +469,13 @@ func TestLinkDownGivesEmptyNotStale(t *testing.T) {
 
 // ---- get_changes ----
 
-func apply(t *testing.T, s *changes.Store, at time.Time, alerts []changes.Alert, ups []changes.Update) {
+func apply(t *testing.T, s *changes.Store, at time.Time, alerts []changes.Alert, ups []changes.Update, facts ...changes.Fact) {
 	t.Helper()
-	if _, err := s.Apply(changes.Input{At: at.Unix(), Live: true, Alerts: alerts, UpdatesOK: true, Updates: ups}); err != nil {
+	in := changes.Input{At: at.Unix(), Live: true, Alerts: alerts, UpdatesOK: true, Updates: ups}
+	if facts != nil {
+		in.FactSources, in.Facts = []string{"pool", "app"}, facts
+	}
+	if _, err := s.Apply(in); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -481,7 +485,9 @@ func TestGetChanges(t *testing.T) {
 	src := &stubSource{st: live(), alerts: []truenas.Alert{alert("a1", "Pool", "CRITICAL", "pool <i>degraded</i>")}}
 	cs := newRig(t, src, store, nil).session(t)
 
-	apply(t, store, t0, []changes.Alert{{ID: "a1", Level: "WARNING", Klass: "Pool"}}, nil)
+	apply(t, store, t0, []changes.Alert{{ID: "a1", Level: "WARNING", Klass: "Pool"}}, nil,
+		changes.Fact{Type: "pool", Subject: "tank", Fact: "status", Value: "ONLINE"},
+		changes.Fact{Type: "app", Subject: "nextcloud", Fact: "state", Value: "RUNNING"})
 	base := structured(t, call(t, cs, "get_changes", nil))
 	if base["baseline"] == nil || base["reset"] != false || base["has_more"] != false {
 		t.Fatalf("baseline: %v", base)
@@ -491,7 +497,8 @@ func TestGetChanges(t *testing.T) {
 
 	apply(t, store, t0.Add(time.Minute), []changes.Alert{{ID: "a1", Level: "CRITICAL", Klass: "Pool"}},
 		[]changes.Update{{Name: "app1", Kind: "upgrade", Version: "2.0"}, {Name: "app2", Kind: "image"}})
-	apply(t, store, t0.Add(2*time.Minute), nil, []changes.Update{{Name: "app2", Kind: "image"}})
+	apply(t, store, t0.Add(2*time.Minute), nil, []changes.Update{{Name: "app2", Kind: "image"}},
+		changes.Fact{Type: "pool", Subject: "tank", Fact: "status", Value: "DEGRADED\x1b[2J"})
 	next := structured(t, call(t, cs, "get_changes", map[string]any{"cursor": cur}))
 	if next["baseline"] != nil {
 		t.Errorf("baseline on cursor call")

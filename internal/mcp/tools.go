@@ -136,11 +136,20 @@ type BaselineUpdate struct {
 	LatestVersion string `json:"latest_version,omitempty"`
 }
 
+// BaselineHealth is one health fact of a baseline (D31).
+type BaselineHealth struct {
+	Type    string `json:"type"`
+	Subject string `json:"subject"`
+	Fact    string `json:"fact"`
+	Value   string `json:"value"`
+}
+
 // Baseline is the state at a journal sequence.
 type Baseline struct {
 	NASReachable bool             `json:"nas_reachable"`
 	Alerts       []BaselineAlert  `json:"alerts"`
 	Updates      []BaselineUpdate `json:"updates"`
+	Health       []BaselineHealth `json:"health"`
 }
 
 // Change is one journal entry.
@@ -157,6 +166,11 @@ type Change struct {
 	AppName       string `json:"app_name,omitempty"`
 	UpdateKind    string `json:"update_kind,omitempty"`
 	LatestVersion string `json:"latest_version,omitempty"`
+	Type          string `json:"type,omitempty" jsonschema:"health_changed: fact type (pool, snapshot_task, system, certificate, app)"`
+	Subject       string `json:"subject,omitempty" jsonschema:"health_changed: untrusted NAS text naming the pool, task, certificate or app"`
+	Fact          string `json:"fact,omitempty" jsonschema:"health_changed: which fact (status, scrub, capacity, state, update, reboot, expiry)"`
+	Value         string `json:"value,omitempty" jsonschema:"health_changed: the new value; absent when the fact disappeared"`
+	PrevValue     string `json:"prev_value,omitempty" jsonschema:"health_changed: the old value; absent when the fact appeared"`
 	Klass         string `json:"klass,omitempty" jsonschema:"alert class, only when the alert is still present"`
 	Text          string `json:"text,omitempty" jsonschema:"untrusted data from TrueNAS, only when the alert is still present"`
 }
@@ -301,7 +315,7 @@ func (t *tools) getChanges(ctx context.Context, _ *sdk.CallToolRequest, in GetCh
 }
 
 func convBaseline(b *changes.Baseline) *Baseline {
-	out := &Baseline{NASReachable: b.Reachable, Alerts: []BaselineAlert{}, Updates: []BaselineUpdate{}}
+	out := &Baseline{NASReachable: b.Reachable, Alerts: []BaselineAlert{}, Updates: []BaselineUpdate{}, Health: []BaselineHealth{}}
 	for _, a := range b.Alerts {
 		rank, meaning := LevelInfo(a.Level)
 		out.Alerts = append(out.Alerts, BaselineAlert{ID: Sanitize(a.ID), Level: Sanitize(a.Level), LevelRank: rank, LevelMeaning: meaning})
@@ -309,13 +323,17 @@ func convBaseline(b *changes.Baseline) *Baseline {
 	for _, u := range b.Updates {
 		out.Updates = append(out.Updates, BaselineUpdate{Name: Sanitize(u.Name), UpdateKind: outKind(u.Kind), LatestVersion: Sanitize(u.Version)})
 	}
+	for _, f := range b.Health {
+		out.Health = append(out.Health, BaselineHealth{Type: Sanitize(f.Type), Subject: Sanitize(f.Subject), Fact: Sanitize(f.Fact), Value: Sanitize(f.Value)})
+	}
 	return out
 }
 
 func convChange(e changes.Entry, live map[string]truenas.Alert) Change {
 	c := Change{Seq: e.Seq, At: time.Unix(e.At, 0).UTC().Format(time.RFC3339), Kind: e.Kind,
 		AlertID: Sanitize(e.ID), Level: Sanitize(e.Level), PrevLevel: Sanitize(e.PrevLevel), Reason: Sanitize(e.Reason),
-		AppName: Sanitize(e.Name), LatestVersion: Sanitize(e.Version)}
+		AppName: Sanitize(e.Name), LatestVersion: Sanitize(e.Version),
+		Type: Sanitize(e.FactType), Subject: Sanitize(e.Subject), Fact: Sanitize(e.Fact), Value: Sanitize(e.Value), PrevValue: Sanitize(e.PrevValue)}
 	if e.UpdateKind != "" {
 		c.UpdateKind = outKind(e.UpdateKind)
 	}

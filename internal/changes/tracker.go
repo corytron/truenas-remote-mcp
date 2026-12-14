@@ -2,7 +2,10 @@ package changes
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/corytron/truenas-remote-mcp/internal/truenas"
@@ -12,6 +15,28 @@ import (
 type Source interface {
 	Snapshot() ([]truenas.Alert, uint64, truenas.State)
 	Apps(ctx context.Context) ([]truenas.App, error)
+	Pools(ctx context.Context) ([]truenas.Pool, error)
+	SnapshotTasks(ctx context.Context) ([]truenas.SnapshotTask, error)
+	UpdateStatus(ctx context.Context) (truenas.UpdateStatus, error)
+	RebootInfo(ctx context.Context) (truenas.RebootInfo, error)
+	Certificates(ctx context.Context) ([]truenas.Certificate, error)
+}
+
+// HealthInterval is how often health facts are polled (design §6, D31).
+const HealthInterval = 15 * time.Minute
+
+// HealthReads is the outcome of one health poll: each source's data and
+// whether its read(s) worked. A nil *HealthReads means health was not polled.
+type HealthReads struct {
+	Pools    []truenas.Pool
+	PoolsOK  bool
+	Tasks    []truenas.SnapshotTask
+	TasksOK  bool
+	Update   truenas.UpdateStatus
+	Reboot   truenas.RebootInfo
+	SystemOK bool // both Update and Reboot read
+	Certs    []truenas.Certificate
+	CertsOK  bool
 }
 
 // Tracker feeds Source observations into a Store.
@@ -22,13 +47,14 @@ type Tracker struct {
 	Now    func() time.Time // default time.Now
 	// Grace is how long after the first Poll an unsynced client is still
 	// "starting" rather than unreachable. Default 5 minutes.
-	Grace   time.Duration
-	started time.Time
+	Grace      time.Duration
+	started    time.Time
+	lastHealth time.Time
 }
 
 // BuildInput maps a client snapshot (and app list, if the query worked) to
 // a Step input. It is the only place TrueNAS types meet the pure core.
-func BuildInput(at time.Time, down bool, alerts []truenas.Alert, st truenas.State, apps []truenas.App, appsOK bool) Input {
+func BuildInput(at time.Time, down bool, alerts []truenas.Alert, st truenas.State, apps []truenas.App, appsOK bool, h *HealthReads) Input {
 	in := Input{At: at.Unix(), Live: st.Live(), Down: down && !st.Live()}
 	if !in.Live {
 		return in
@@ -55,7 +81,149 @@ func BuildInput(at time.Time, down bool, alerts []truenas.Alert, st truenas.Stat
 			}
 		}
 	}
+	in.addFacts(at, apps, appsOK, h)
 	return in
+}
+
+// Fact sources (Fact.Type values).
+const (
+	FactPool         = "pool"
+	FactSnapshotTask = "snapshot_task"
+	FactSystem       = "system"
+	FactCertificate  = "certificate"
+	FactApp          = "app"
+)
+
+// addFacts derives the coarse health facts (design §6 table). The capacity
+// and certificate bands use at, the injected clock.
+func (in *Input) addFacts(at time.Time, apps []truenas.App, appsOK bool, h *HealthReads) {
+	add := func(t, subject, fact, value string) {
+		in.Facts = append(in.Facts, Fact{Type: t, Subject: subject, Fact: fact, Value: value})
+	}
+	if appsOK {
+		in.FactSources = append(in.FactSources, FactApp)
+		for _, a := range apps {
+			add(FactApp, a.Name, "state", a.State)
+		}
+	}
+	if h == nil {
+		return
+	}
+	if h.PoolsOK {
+		in.FactSources = append(in.FactSources, FactPool)
+		for _, p := range h.Pools {
+			add(FactPool, p.Name, "status", p.Status)
+			if sc := p.Scan; sc != nil && sc.Function == "SCRUB" && sc.State == "FINISHED" && !sc.EndTime.IsZero() {
+				add(FactPool, p.Name, "scrub", sc.EndTime.UTC().Format(time.RFC3339)+" errors="+strconv.FormatInt(sc.Errors, 10))
+			}
+			add(FactPool, p.Name, "capacity", capacityBand(p.Allocated, p.Size))
+		}
+	}
+	if h.TasksOK {
+		in.FactSources = append(in.FactSources, FactSnapshotTask)
+		for _, t := range h.Tasks {
+			v := "ok"
+			if t.State != nil && t.State.State == "ERROR" {
+				v = "error"
+			}
+			add(FactSnapshotTask, t.Dataset+"#"+strconv.Itoa(t.ID), "state", v)
+		}
+	}
+	if h.SystemOK {
+		in.FactSources = append(in.FactSources, FactSystem)
+		v := "none"
+		switch {
+		case h.Update.Code == "ERROR":
+			v = "unknown" // TrueNAS could not check: not "no update" (D31)
+		case h.Update.Status != nil && h.Update.Status.NewVersion != nil && h.Update.Status.NewVersion.Version != "":
+			v = h.Update.Status.NewVersion.Version
+		}
+		add(FactSystem, "truenas", "update", v)
+		r := "no"
+		if len(h.Reboot.Reasons) > 0 {
+			r = "required"
+		}
+		add(FactSystem, "truenas", "reboot", r)
+	}
+	if h.CertsOK {
+		in.FactSources = append(in.FactSources, FactCertificate)
+		for _, c := range h.Certs {
+			add(FactCertificate, c.Name, "expiry", certBand(c, at))
+		}
+	}
+}
+
+// capacityBand: critical at 90% or more, high at 80% or more, else normal.
+func capacityBand(allocated, size int64) string {
+	switch {
+	case size > 0 && allocated*100 >= size*90:
+		return "critical"
+	case size > 0 && allocated*100 >= size*80:
+		return "high"
+	}
+	return "normal"
+}
+
+// certBand: expired, expiring (30 days or fewer left), ok, or unknown when
+// the date is unreadable and TrueNAS does not say it expired.
+func certBand(c truenas.Certificate, at time.Time) string {
+	u, ok := parseCertTime(c.Until)
+	switch {
+	case c.Expired || (ok && !u.After(at)):
+		return "expired"
+	case !ok:
+		return "unknown"
+	case u.Sub(at) <= 30*24*time.Hour:
+		return "expiring"
+	}
+	return "ok"
+}
+
+// parseCertTime parses TrueNAS's C-locale certificate time, in UTC.
+func parseCertTime(s string) (time.Time, bool) {
+	f := strings.Join(strings.Fields(s), " ")
+	t, err := time.Parse("Mon Jan _2 15:04:05 2006", f)
+	if err != nil {
+		t, err = time.Parse("Mon Jan 2 15:04:05 2006", f)
+	}
+	return t, err == nil
+}
+
+// readHealth reads every health source; a failed source is simply not OK.
+func (t *Tracker) readHealth(ctx context.Context) *HealthReads {
+	h := &HealthReads{}
+	fail := func(what string, err error) {
+		if t.Log != nil {
+			t.Log.Warn(fmt.Sprintf("%s failed; its health facts left as is", what), "err", err)
+		}
+	}
+	var err error
+	if h.Pools, err = t.Source.Pools(ctx); err != nil {
+		fail("pool.query", err)
+	} else {
+		h.PoolsOK = true
+	}
+	if h.Tasks, err = t.Source.SnapshotTasks(ctx); err != nil {
+		fail("pool.snapshottask.query", err)
+	} else {
+		h.TasksOK = true
+	}
+	var e1, e2 error
+	h.Update, e1 = t.Source.UpdateStatus(ctx)
+	h.Reboot, e2 = t.Source.RebootInfo(ctx)
+	if e1 != nil {
+		fail("update.status", e1)
+	} else if e2 != nil {
+		fail("system.reboot.info", e2)
+	} else {
+		h.SystemOK = true
+	}
+	if h.Certs, err = t.Source.Certificates(ctx); err != nil {
+		fail("certificate.query", err)
+	} else {
+		h.CertsOK = true
+	}
+	return h
 }
 
 // Poll observes once and applies it.
@@ -83,7 +251,21 @@ func (t *Tracker) Poll(ctx context.Context) ([]Entry, error) {
 			t.Log.Warn("app.query failed; update set left as is", "err", err)
 		}
 	}
-	return t.Store.Apply(BuildInput(now(), down, alerts, st, apps, appsOK))
+	var h *HealthReads
+	if st.Live() && (t.lastHealth.IsZero() || now().Sub(t.lastHealth) >= HealthInterval) {
+		t.lastHealth = now()
+		h = t.readHealth(ctx)
+		if h.PoolsOK {
+			var cs []CapacitySample
+			for _, p := range h.Pools {
+				cs = append(cs, CapacitySample{Pool: p.Name, Allocated: p.Allocated, Size: p.Size})
+			}
+			if err := t.Store.RecordCapacity(now(), cs); err != nil && t.Log != nil {
+				t.Log.Warn("capacity sample failed", "err", err)
+			}
+		}
+	}
+	return t.Store.Apply(BuildInput(now(), down, alerts, st, apps, appsOK, h))
 }
 
 // Run polls every interval until ctx ends.

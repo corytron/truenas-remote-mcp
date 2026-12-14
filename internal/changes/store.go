@@ -18,6 +18,7 @@ const Retention = 30 * 24 * time.Hour
 var (
 	bMeta    = []byte("meta")
 	bJournal = []byte("journal")
+	bCap     = []byte("capacity") // daily pool capacity samples (D31); additive, format stays 1
 	kState   = []byte("state")
 	kEpoch   = []byte("epoch")
 	kFloor   = []byte("floor")
@@ -65,6 +66,9 @@ func Open(path string, key []byte, opt Options) (*Store, error) {
 			return err
 		}
 		if _, err := tx.CreateBucketIfNotExists(bJournal); err != nil {
+			return err
+		}
+		if _, err := tx.CreateBucketIfNotExists(bCap); err != nil {
 			return err
 		}
 		if m.Get(kEpoch) == nil {
@@ -182,6 +186,7 @@ type Baseline struct {
 	Seq       uint64   `json:"seq"`
 	Alerts    []Alert  `json:"alerts"`  // sorted by id; Level only
 	Updates   []Update `json:"updates"` // sorted by key
+	Health    []Fact   `json:"health"`  // sorted by key (D31)
 }
 
 // Result answers Changes.
@@ -198,13 +203,16 @@ type Result struct {
 }
 
 func baselineOf(st State) *Baseline {
-	b := &Baseline{Reachable: !st.Unreachable, Seq: st.Seq, Alerts: []Alert{}, Updates: []Update{}}
+	b := &Baseline{Reachable: !st.Unreachable, Seq: st.Seq, Alerts: []Alert{}, Updates: []Update{}, Health: []Fact{}}
 	for _, id := range sortedUnion(st.Alerts, map[string]struct{}{}) {
 		b.Alerts = append(b.Alerts, Alert{ID: id, Level: st.Alerts[id]})
 	}
 	keys := sortedUnion(st.Updates, map[string]struct{}{})
 	for _, k := range keys {
 		b.Updates = append(b.Updates, st.Updates[k])
+	}
+	for _, k := range sortedUnion(st.Facts, map[string]struct{}{}) {
+		b.Health = append(b.Health, st.Facts[k])
 	}
 	return b
 }
@@ -271,6 +279,10 @@ func Reconstruct(b Baseline, entries []Entry) Baseline {
 	for _, u := range b.Updates {
 		ups[u.Key()] = u
 	}
+	facts := map[string]Fact{}
+	for _, f := range b.Health {
+		facts[f.Key()] = f
+	}
 	reach := b.Reachable
 	for _, e := range entries {
 		switch e.Kind {
@@ -283,13 +295,20 @@ func Reconstruct(b Baseline, entries []Entry) Baseline {
 			ups[u.Key()] = u
 		case UpdateResolved:
 			delete(ups, Update{Name: e.Name, Kind: e.UpdateKind, Version: e.Version}.Key())
+		case HealthChanged:
+			f := Fact{Type: e.FactType, Subject: e.Subject, Fact: e.Fact, Value: e.Value}
+			if e.Value == "" {
+				delete(facts, f.Key())
+			} else {
+				facts[f.Key()] = f
+			}
 		case NASUnreachable:
 			reach = false
 		case NASReachable:
 			reach = true
 		}
 	}
-	return *baselineOf(State{Unreachable: !reach, Alerts: alerts, Updates: ups})
+	return *baselineOf(State{Unreachable: !reach, Alerts: alerts, Updates: ups, Facts: facts})
 }
 
 // cursorAt mints a cursor at seq for this store.
@@ -297,4 +316,62 @@ func (s *Store) cursorAt(seq uint64) string {
 	var e uint64
 	s.db.View(func(tx *bolt.Tx) error { e = u64(tx.Bucket(bMeta).Get(kEpoch)); return nil })
 	return encodeCursor(s.key, e, seq)
+}
+
+// CapacityRetention is how long daily capacity samples are kept (design §6).
+const CapacityRetention = 400 * 24 * time.Hour
+
+// CapacitySample is one pool's allocated and size on one UTC day.
+type CapacitySample struct {
+	Date      string `json:"date"` // YYYY-MM-DD, UTC
+	Pool      string `json:"pool"`
+	Allocated int64  `json:"allocated"`
+	Size      int64  `json:"size"`
+}
+
+// RecordCapacity stores one sample per pool for the UTC day of at, unless
+// that day already has one, and drops samples older than CapacityRetention.
+func (s *Store) RecordCapacity(at time.Time, samples []CapacitySample) error {
+	day := at.UTC().Format("2006-01-02")
+	oldest := at.UTC().Add(-CapacityRetention).Format("2006-01-02")
+	return s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bCap)
+		for _, c := range samples {
+			c.Date = day
+			k := []byte(day + "\x1f" + c.Pool)
+			if b.Get(k) != nil {
+				continue
+			}
+			v, err := json.Marshal(c)
+			if err != nil {
+				return err
+			}
+			if err := b.Put(k, v); err != nil {
+				return err
+			}
+		}
+		cur := b.Cursor()
+		for k, _ := cur.First(); k != nil && string(k) < oldest; k, _ = cur.First() {
+			if err := cur.Delete(); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// CapacitySamples returns every stored sample, oldest first.
+func (s *Store) CapacitySamples() ([]CapacitySample, error) {
+	var out []CapacitySample
+	err := s.db.View(func(tx *bolt.Tx) error {
+		return tx.Bucket(bCap).ForEach(func(_, v []byte) error {
+			var c CapacitySample
+			if err := json.Unmarshal(v, &c); err != nil {
+				return err
+			}
+			out = append(out, c)
+			return nil
+		})
+	})
+	return out, err
 }
