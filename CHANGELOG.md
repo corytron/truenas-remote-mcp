@@ -9,6 +9,10 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ## Unreleased
 
+## 1.0 beta 11 (2026-12-14)
+
+Clearer guidance for Claude: "restart" means redeploy, and app CPU percent is a share of the whole NAS.
+
 ### Fixed
 - `control_app` now tells Claude that `redeploy` is how to restart an app, so "restart nextcloud" needs no extra question (#106).
 - `get_app_stats` now tells Claude that CPU percent is a share of the whole NAS (all threads), so a busy app on a many-core NAS showing 1% is not mistaken for a wrong reading (#104).
