@@ -1,0 +1,9 @@
+{{define "title"}}Authorization error{{end}}
+{{define "main"}}<main id="app" class="auth"><div class="auth-grid">
+<section class="card center" aria-labelledby="h">
+<div class="hero"><div class="hero-mark bad"><svg class="ico" aria-hidden="true"><use href="#i-alert"/></svg></div><h1 id="h">Authorization error</h1>
+<p class="lede">The request was refused, and nothing was shared.</p></div>
+<div class="callout" role="alert"><svg class="ico" aria-hidden="true"><use href="#i-info"/></svg><p>{{.Page}}</p></div>
+<p class="hint">Go back to claude.ai and start the connection again from its connector settings.</p>
+<hr class="sep"><a class="btn" href="/sessions"><svg class="ico" aria-hidden="true"><use href="#i-link"/></svg>Connected apps</a>
+</section></div></main>{{end}}

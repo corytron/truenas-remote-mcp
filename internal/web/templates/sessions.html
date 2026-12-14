@@ -1,0 +1,31 @@
+{{define "title"}}Connected apps{{end}}
+{{define "main"}}{{$site := .Site}}{{with .Page}}<main id="app"><div class="shell">
+<div class="page-head"><div><h1>Connected apps</h1><p>Who can use this server's TrueNAS tools, and the passkeys that guard it.</p></div></div>
+{{if .Msg}}<div class="callout {{if .MsgBad}}warn{{else}}ok{{end}}" role="status" aria-live="polite"><svg class="ico" aria-hidden="true"><use href="{{if .MsgBad}}#i-alert{{else}}#i-check{{end}}"/></svg><p><strong>{{.Msg}}</strong></p></div>
+{{end}}<section class="strip" aria-label="Server status">
+<div class="tile"><span>Server</span><b><svg class="ico" aria-hidden="true"><use href="#i-server"/></svg>{{$site.Version}}</b></div>
+{{if $site.NAS}}<div class="tile"><span>NAS</span><b>{{if call $site.NAS}}<span class="dot live" aria-hidden="true"></span>Reachable{{else}}<span class="dot off" aria-hidden="true"></span>Not connected{{end}}</b></div>
+{{end}}<div class="tile"><span>App updates</span><b>{{if $site.AppUpdates}}<span class="badge b-warn"><svg class="ico" aria-hidden="true"><use href="#i-refresh"/></svg>Enabled</span>{{else}}<span class="badge b-mute"><svg class="ico" aria-hidden="true"><use href="#i-lock"/></svg>Disabled</span>{{end}}</b></div>
+{{with $site.Host}}<div class="tile"><span>Address</span><b><code>{{.}}</code></b></div>
+{{end}}</section>
+<section class="card" aria-labelledby="c-h">
+<div class="card-head"><div><h2 id="c-h">Clients</h2><p>{{if .Items}}{{len .Items}} connected{{else}}No connected apps.{{end}}</p></div>
+{{if .Items}}<form method="post" action="/sessions/revoke-all"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="btn btn-sm btn-danger"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg>Revoke all</button></form>{{end}}</div>
+{{if .Items}}<table class="tbl"><thead><tr><th scope="col">Client</th><th scope="col">Scopes</th><th scope="col">Connected</th><th scope="col">Last used</th><th scope="col">Last IP</th><th scope="col"><span class="vh">Actions</span></th></tr></thead><tbody>
+{{range .Items}}<tr><td class="who-cell"><div class="who"><span class="avatar" aria-hidden="true">{{initial .ClientOrigin}}</span><div><b>{{host .ClientOrigin}}</b><code>{{.ClientOrigin}}</code></div></div></td><td data-label="Scopes"><div class="chips">{{range scopes .Scope}}<span class="chip{{if .Warn}} warn{{end}}" title="{{.Name}}">{{.Label}}</span>{{end}}</div></td><td data-label="Connected"><time>{{ts .Created}}</time></td><td data-label="Last used"><time>{{ts .LastUsed}}</time></td><td data-label="Last IP"><code>{{.LastIP}}</code></td><td class="end"><form method="post" action="/sessions/revoke"><input type="hidden" name="csrf" value="{{$.Page.CSRF}}"><input type="hidden" name="id" value="{{.ID}}"><button class="btn btn-sm btn-danger">Revoke<span class="vh"> {{host .ClientOrigin}}</span></button></form></td></tr>
+{{end}}</tbody></table>{{end}}</section>
+{{if .Passkeys}}<section class="card" aria-labelledby="p-h">
+<div class="card-head"><div><h2 id="p-h">Passkeys</h2><p>Any of these can sign in as the owner.</p></div>
+<a class="btn btn-sm" href="/login/add"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>Add another passkey</a></div>
+<table class="tbl"><thead><tr><th scope="col">ID</th><th scope="col">Created</th><th scope="col">Last used</th><th scope="col">Synced</th><th scope="col"><span class="vh">Actions</span></th></tr></thead><tbody>
+{{range .Passkeys}}<tr><td data-label="ID"><code>{{.ShortID}}</code></td><td data-label="Created"><time>{{ts .Created}}</time></td><td data-label="Last used"><time>{{ts .LastUsed}}</time></td><td data-label="Synced">{{if .Backup}}<span class="badge b-ok"><svg class="ico" aria-hidden="true"><use href="#i-refresh"/></svg>Synced</span>{{else}}<span class="badge b-mute"><svg class="ico" aria-hidden="true"><use href="#i-laptop"/></svg>This device only</span>{{end}}</td><td class="end"><form method="post" action="/sessions/passkey/remove"><input type="hidden" name="csrf" value="{{$.Page.CSRF}}"><input type="hidden" name="id" value="{{.ID}}"><button class="btn btn-sm btn-danger"><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg>Remove<span class="vh"> passkey {{.ShortID}}</span></button></form></td></tr>
+{{end}}</tbody></table></section>
+{{else}}<section class="card" aria-labelledby="p-h">
+<div class="card-head"><div><h2 id="p-h">Passkeys</h2></div>
+<a class="btn btn-sm" href="/login/add"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>Add another passkey</a></div></section>
+{{end}}<section class="card flat" aria-labelledby="b-h">
+<div class="browser"><div class="who"><svg class="ico" aria-hidden="true"><use href="#i-laptop"/></svg><div><h2 id="b-h">This browser</h2><span class="sub">Signed in as the owner</span></div></div>
+<div class="row"><form method="post" action="/sessions/signout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="btn"><svg class="ico" aria-hidden="true"><use href="#i-logout"/></svg>Sign out</button></form>
+<form method="post" action="/sessions/signout-all"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="btn btn-danger"><svg class="ico" aria-hidden="true"><use href="#i-logout"/></svg>Sign out everywhere</button></form></div></div>
+</section>
+</div></main>{{end}}{{end}}

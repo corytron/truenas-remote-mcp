@@ -14,7 +14,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html/template"
 	"io"
 	"log/slog"
 	"net/http"
@@ -28,6 +27,7 @@ import (
 	"time"
 
 	"github.com/corytron/truenas-remote-mcp/internal/session"
+	"github.com/corytron/truenas-remote-mcp/internal/web"
 )
 
 // OwnerAuthenticator is the seam for the owner's login (passkey, part 2).
@@ -78,6 +78,9 @@ type Config struct {
 	CodeTTL      time.Duration // default 60 s
 	Now          func() time.Time
 	Log          *slog.Logger
+	// Site is the shared page layout's data (version, host, status strip);
+	// nil renders a plain layout.
+	Site *web.Site
 }
 
 // TokenInfo describes a verified access token.
@@ -451,36 +454,17 @@ func pageHeaders(w http.ResponseWriter) {
 	h := w.Header()
 	h.Set("Cache-Control", "no-store")
 	h.Set("Content-Type", "text/html; charset=utf-8")
-	h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+	h.Set("Content-Security-Policy", "default-src 'none'; "+web.CSPAssets+"; frame-ancestors 'none'; base-uri 'none'")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
 }
 
-func errorPage(w http.ResponseWriter, e *oauthError) {
+func (s *Server) errorPage(w http.ResponseWriter, e *oauthError) {
 	pageHeaders(w)
 	w.WriteHeader(http.StatusBadRequest)
-	_ = errTmpl.Execute(w, e.Desc)
+	_ = s.cfg.Site.Render(w, "error", e.Desc, false)
 }
-
-var errTmpl = template.Must(template.New("err").Parse(
-	`<!doctype html><meta charset="utf-8"><title>Authorization error</title><h1>Authorization error</h1><p>{{.}}</p>`))
-
-var consentTmpl = template.Must(template.New("consent").Parse(`<!doctype html><meta charset="utf-8">
-<title>Authorize access</title>
-<h1>Authorize access</h1>
-<p><strong>Only approve if you just clicked Connect in your own claude.ai. Anyone can send you this link.</strong></p>
-<p>The application at <strong>{{.Origin}}</strong> asks to:</p>
-<ul>{{range .Scopes}}<li>{{.Text}} (<code>{{.Name}}</code>)</li>
-{{end}}</ul>
-<form method="post" action="/consent">
-{{if .AppUpdates}}<p><label><input type="checkbox" name="allow_app_updates" value="1"> {{.AppUpdates.Text}} (<code>{{.AppUpdates.Name}}</code>)</label><br>
-Leave this unticked to allow reading only.</p>
-{{end}}{{range $k, $v := .Fields}}<input type="hidden" name="{{$k}}" value="{{$v}}">
-{{end}}<input type="hidden" name="csrf" value="{{.CSRF}}">
-<button name="decision" value="approve">Approve</button>
-<button name="decision" value="deny">Deny</button>
-</form>`))
 
 type consentScope struct{ Name, Text string }
 
@@ -505,7 +489,7 @@ func consentScopes(scopes []string) (listed []consentScope, appUpdates *consentS
 func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	req, client, e := s.validate(r.Context(), r.URL.Query())
 	if e != nil && e.Fatal {
-		errorPage(w, e)
+		s.errorPage(w, e)
 		return
 	}
 	if e != nil {
@@ -524,16 +508,16 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	}
 	listed, appUpdates := consentScopes(req.Scopes)
 	pageHeaders(w)
-	_ = consentTmpl.Execute(w, map[string]any{
+	_ = s.cfg.Site.Render(w, "consent", map[string]any{
 		"Origin": client.Origin, "Scopes": listed, "AppUpdates": appUpdates, "Fields": fields,
-		"CSRF": s.cfg.Sessions.CSRFToken(sess),
-	})
+		"CSRF": s.cfg.Sessions.CSRFToken(sess), "Issuer": s.cfg.Issuer,
+	}, false)
 }
 
 func (s *Server) handleConsent(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	if err := r.ParseForm(); err != nil {
-		errorPage(w, fatal("bad form"))
+		s.errorPage(w, fatal("bad form"))
 		return
 	}
 	sess, ok := s.cfg.Owner.SignedIn(r)
@@ -553,7 +537,7 @@ func (s *Server) handleConsent(w http.ResponseWriter, r *http.Request) {
 	}
 	req, client, e := s.validate(r.Context(), v)
 	if e != nil && e.Fatal {
-		errorPage(w, e)
+		s.errorPage(w, e)
 		return
 	}
 	if e != nil {

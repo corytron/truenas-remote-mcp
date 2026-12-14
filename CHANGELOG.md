@@ -9,6 +9,10 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ## Unreleased
 
+## 1.0 beta 3 (2026-12-13)
+
+Claude can now update your out-of-date apps when you turn it on, the sign-in and approval pages have a new look with a setup QR in the log, and updates from this version on are checked to keep your passkey and connections.
+
 ### Added
 - Stored data now carries a format version. Data from earlier releases is recognised and
   stamped on first start, a future release that changes the format migrates it on first start,
@@ -33,6 +37,10 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
   replayed within its 10-second grace window (#50).
 
 ### Changed
+- New look for the sign-in, approval and Connected apps pages, which now show the
+  server version, whether the NAS is connected and whether app updates are on. The
+  log adds a setup link and a QR code next to the one-time setup code: scan it with
+  your phone to open the setup page with the code filled in (#54).
 - The TrueNAS service account is renamed from `mcp-reader` to `truenas-mcp` (user,
   group and privilege), and `TRUENAS_MCP_NAS_USER` now defaults to `truenas-mcp`.
   Existing installs keep working if they set the variable; the install guide has

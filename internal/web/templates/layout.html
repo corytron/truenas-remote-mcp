@@ -1,0 +1,23 @@
+{{define "layout"}}<!doctype html>
+<html lang="en"{{with .Theme}} class="theme-{{.}}"{{end}}>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>{{template "title" .Page}} · truenas-remote-mcp</title>
+<link rel="icon" href="{{asset "favicon.svg"}}" type="image/svg+xml">
+<link rel="stylesheet" href="{{asset "app.css"}}">
+</head>
+<body>
+<a class="skip" href="#app">Skip to content</a>
+{{sprite}}
+<header class="topbar"><div class="topbar-in">
+<a class="brand" href="/sessions"><img class="mark" src="{{asset "logo-mark.svg"}}" alt="" width="28" height="28"><span class="vh">truenas-remote-mcp home</span><b aria-hidden="true">truenas-remote-<span>mcp</span></b></a>
+{{with .Site.Host}}<span class="host" title="Server address"><span class="dot{{if $.Site.NAS}}{{if call $.Site.NAS}} live{{else}} off{{end}}{{end}}" aria-hidden="true"></span>{{.}}</span>{{end}}
+</div></header>
+{{template "main" .}}
+<footer class="foot"><div class="foot-in"><span>truenas-remote-mcp {{.Site.Version}} · Apache-2.0</span><span>Unofficial · not affiliated with iXsystems</span></div></footer>
+{{if .Script}}<script src="/login/passkey.js"></script>
+{{end}}</body>
+</html>
+{{end}}

@@ -1,37 +1,23 @@
 package passkey
 
 import (
-	"html/template"
 	"net/http"
+
+	"github.com/corytron/truenas-remote-mcp/internal/web"
 )
 
 // pageHeaders mirrors the consent page's strict headers, plus a same-origin
-// script and fetch allowance for the ceremony script (no inline script).
+// script and fetch allowance for the ceremony script (no inline script), and
+// the same-origin stylesheet and images of the shared layout (design §3.5).
 func pageHeaders(w http.ResponseWriter) {
 	h := w.Header()
 	h.Set("Cache-Control", "no-store")
 	h.Set("Content-Type", "text/html; charset=utf-8")
-	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; "+web.CSPAssets+"; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
 }
-
-var loginTmpl = template.Must(template.New("login").Parse(`<!doctype html><meta charset="utf-8">
-<title>Sign in</title>
-<main id="app" data-mode="{{.Mode}}" data-return="{{.ReturnTo}}" data-csrf="{{.CSRF}}">
-{{if eq .Mode "setup"}}<h1>Set up your passkey</h1>
-<p>No passkey is enrolled yet. Enter the one-time setup code from this server's log.</p>
-<p><input id="code" autocomplete="off" spellcheck="false" aria-label="Setup code"></p>
-<p><button id="go">Create passkey</button></p>
-{{else if eq .Mode "add"}}<h1>Add a passkey</h1>
-<p><button id="go">Create passkey</button></p>
-<p><a href="/sessions">Back</a></p>
-{{else}}<h1>Sign in</h1>
-<p><button id="go">Sign in with a passkey</button></p>
-{{end}}<p id="status" role="status"></p>
-</main>
-<script src="/login/passkey.js"></script>`))
 
 // Begin shows the sign-in page (or the first-passkey setup page while no
 // credential exists). returnTo is carried to the ceremony, never trusted raw.
@@ -42,7 +28,7 @@ func (a *Authenticator) Begin(w http.ResponseWriter, r *http.Request, returnTo s
 	}
 	pageHeaders(w)
 	w.WriteHeader(http.StatusUnauthorized)
-	_ = loginTmpl.Execute(w, map[string]string{"Mode": mode, "ReturnTo": localPath(returnTo)})
+	_ = a.cfg.Site.Render(w, "login", map[string]string{"Mode": mode, "ReturnTo": localPath(returnTo)}, true)
 }
 
 func (a *Authenticator) handleAddPage(w http.ResponseWriter, r *http.Request) {
@@ -52,7 +38,7 @@ func (a *Authenticator) handleAddPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pageHeaders(w)
-	_ = loginTmpl.Execute(w, map[string]string{"Mode": "add", "ReturnTo": "/sessions", "CSRF": a.cfg.Sessions.CSRFToken(sess)})
+	_ = a.cfg.Site.Render(w, "login", map[string]string{"Mode": "add", "ReturnTo": "/sessions", "CSRF": a.cfg.Sessions.CSRFToken(sess)}, true)
 }
 
 func (a *Authenticator) handleJS(w http.ResponseWriter, r *http.Request) {
@@ -69,6 +55,27 @@ const app = document.getElementById('app');
 const mode = app.dataset.mode, back = app.dataset.return, csrf = app.dataset.csrf;
 const status = document.getElementById('status');
 const say = (m) => { status.textContent = m; };
+// Setup link from the log's QR: /sessions#code=XXXX-XXXX-XXXX-XXXX. Only the
+// exact code format is accepted, and the fragment is dropped at once, before
+// any request, so it does not linger in the address bar or the back entry.
+const frag = new URLSearchParams(location.hash.slice(1));
+if (frag.has('code')) {
+  // In every mode: an old QR link is wiped from the address bar too.
+  history.replaceState(null, '', location.pathname + location.search);
+}
+if (mode === 'setup') {
+  const c = frag.get('code');
+  if (c && /^[A-Z2-7]{4}(-[A-Z2-7]{4}){3}$/.test(c)) {
+    const input = document.getElementById('code');
+    input.value = c;
+    input.classList.add('filled');
+    input.setAttribute('aria-describedby', 'code-hint-qr');
+    document.getElementById('code-hint').hidden = true;
+    document.getElementById('code-hint-qr').hidden = false;
+    document.getElementById('aside-qr').hidden = true;
+    document.getElementById('aside-next').hidden = false;
+  }
+}
 const post = (url, body, extra) => fetch(url, {
   method: 'POST', credentials: 'same-origin', redirect: 'follow',
   headers: Object.assign({'Content-Type': 'application/json'}, extra || {}),
