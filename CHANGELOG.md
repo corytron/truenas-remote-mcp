@@ -9,6 +9,9 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ## Unreleased
 
+### Added
+- Each release is published to the official MCP Registry as `io.github.corytron/truenas-remote-mcp`, so MCP directories and clients can find it (#92).
+
 ## 1.0 beta 8 (2026-12-14)
 
 The disk list now shows which pool each disk belongs to.
