@@ -15,10 +15,10 @@
 <ul class="scopes" aria-labelledby="sc">
 {{range .Scopes}}<li class="scope"><svg class="ico" aria-hidden="true"><use href="{{if eq .Name "offline_access"}}#i-clock{{else}}#i-eye{{end}}"/></svg><div><b>{{.Text}}</b><span><span class="chip">{{.Name}}</span></span></div><span class="badge b-mute"><svg class="ico" aria-hidden="true"><use href="#i-lock"/></svg>Always</span></li>
 {{end}}</ul>
-{{with .AppUpdates}}<p class="label" id="opt">Optional</p>
+{{if .Optional}}<p class="label" id="opt">Optional</p>
 <ul class="scopes" aria-labelledby="opt">
-<li><label class="scope warn opt"><input type="checkbox" name="allow_app_updates" value="1"><svg class="ico" aria-hidden="true"><use href="#i-refresh"/></svg><div><b>{{.Text}}</b><small>Lets Claude install app updates you ask for. You can revoke this any time on Connected apps.</small><span><span class="chip warn">{{.Name}}</span></span></div></label></li>
-</ul>
+{{range .Optional}}<li><label class="scope warn opt"><input type="checkbox" name="{{.Field}}" value="1"><svg class="ico" aria-hidden="true"><use href="#{{.Icon}}"/></svg><div><b>{{.Text}}</b><small>{{.Help}}</small><span><span class="chip warn">{{.Name}}</span></span></div></label></li>
+{{end}}</ul>
 {{end}}{{range $k, $v := .Fields}}<input type="hidden" name="{{$k}}" value="{{$v}}">
 {{end}}<input type="hidden" name="csrf" value="{{.CSRF}}">
 <div class="actions">
@@ -26,5 +26,5 @@
 <button class="btn btn-primary" name="decision" value="approve"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg>Approve</button>
 </div>
 </form>
-<p class="hint"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-info"/></svg>{{if .AppUpdates}}Approve without the box ticked grants read only. {{end}}You can revoke access at any time in Connected apps.</p>
+<p class="hint"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-info"/></svg>{{if .Optional}}Approve without a box ticked grants read only. {{end}}You can revoke access at any time in Connected apps.</p>
 </section></div></main>{{end}}{{end}}

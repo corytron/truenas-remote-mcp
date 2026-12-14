@@ -35,6 +35,9 @@ services:
       TRUENAS_MCP_LOG_LEVEL: ${TRUENAS_MCP_LOG_LEVEL:-info}
       # "true" turns on update_app (needs APPS_WRITE on the privilege; D27). Off by default.
       TRUENAS_MCP_ENABLE_APP_UPDATES: ${TRUENAS_MCP_ENABLE_APP_UPDATES:-false}
+      # "true" turns on get_app_logs (needs only APPS_READ; D32). Off by default.
+      TRUENAS_MCP_ENABLE_APP_LOGS: ${TRUENAS_MCP_ENABLE_APP_LOGS:-false}
+      TRUENAS_MCP_SELF_APP: ${TRUENAS_MCP_SELF_APP:-}
     volumes:
       - ${TRUENAS_MCP_DATA_PATH}:/data
     networks: [mcp]

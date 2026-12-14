@@ -144,6 +144,7 @@ func (e *graceEntry) zero() {
 const (
 	ScopeRead       = "truenas:read"
 	ScopeAppsUpdate = "truenas:apps:update" // only when app updates are enabled (D27)
+	ScopeAppsLogs   = "truenas:apps:logs"   // only when app logs are enabled (D32)
 	ScopeOffline    = "offline_access"
 )
 
@@ -153,10 +154,43 @@ var DefaultScopes = []string{ScopeRead, ScopeOffline}
 // AppUpdateScopes are advertised when app updates are enabled (D27).
 var AppUpdateScopes = []string{ScopeRead, ScopeAppsUpdate, ScopeOffline}
 
+// ScopesFor returns the scopes to advertise for the enabled optional features.
+func ScopesFor(appUpdates, appLogs bool) []string {
+	out := []string{ScopeRead}
+	if appUpdates {
+		out = append(out, ScopeAppsUpdate)
+	}
+	if appLogs {
+		out = append(out, ScopeAppsLogs)
+	}
+	return append(out, ScopeOffline)
+}
+
+// optionalScope is one opt-in scope (D27, D32): its own unticked checkbox,
+// offered whenever its feature is on (whatever the client requested, #65),
+// granted only when ticked and on, ignored by Verify while off. Whether the
+// feature is on is whether the scope is in Config.Scopes.
+type optionalScope struct {
+	Scope string
+	Field string // form field of the checkbox
+	Icon  string // sprite id
+	Help  string // small print under the consent text
+}
+
+var optionalScopes = []optionalScope{
+	{ScopeAppsUpdate, "allow_app_updates", "i-refresh", "Lets Claude install app updates you ask for. You can revoke this any time on Connected apps."},
+	{ScopeAppsLogs, "allow_app_logs", "i-eye", "Lets Claude read recent log lines of your apps. Secret-looking values are hidden, but log text still leaves the NAS. You can revoke this any time on Connected apps."},
+}
+
+func isOptionalScope(sc string) bool {
+	return slices.ContainsFunc(optionalScopes, func(o optionalScope) bool { return o.Scope == sc })
+}
+
 // scopeText is the consent page's plain-language line for each scope.
 var scopeText = map[string]string{
 	ScopeRead:       "Read TrueNAS alerts and app updates",
 	ScopeAppsUpdate: "Update installed apps (this can restart apps)",
+	ScopeAppsLogs:   "Read app logs (log text leaves the NAS)",
 	ScopeOffline:    "Stay connected (refresh tokens)",
 }
 
@@ -468,17 +502,15 @@ func (s *Server) errorPage(w http.ResponseWriter, e *oauthError) {
 
 type consentScope struct{ Name, Text string }
 
-// offersAppUpdates reports whether app updates are enabled (the scope is
-// configured only then, D27).
-func (s *Server) offersAppUpdates() bool { return slices.Contains(s.cfg.Scopes, ScopeAppsUpdate) }
+// consentOpt is one optional checkbox on the consent page.
+type consentOpt struct{ Name, Text, Field, Icon, Help string }
 
-// consentScopes splits the requested scopes into the listed ones and the
-// app-updates scope, which is an opt-in checkbox, unticked by default (D27).
-func consentScopes(scopes []string) (listed []consentScope, appUpdates *consentScope) {
+// consentScopes lists the requested scopes that are always granted; optional
+// scopes are never listed, they are checkboxes (see optionalScope).
+func consentScopes(scopes []string) []consentScope {
 	out := make([]consentScope, 0, len(scopes))
 	for _, sc := range scopes {
-		if sc == ScopeAppsUpdate {
-			appUpdates = &consentScope{sc, scopeText[sc]}
+		if isOptionalScope(sc) {
 			continue
 		}
 		t := scopeText[sc]
@@ -487,7 +519,22 @@ func consentScopes(scopes []string) (listed []consentScope, appUpdates *consentS
 		}
 		out = append(out, consentScope{sc, t})
 	}
-	return out, appUpdates
+	return out
+}
+
+// offeredOptional returns the optional scopes whose feature is on.
+func (s *Server) offeredOptional() []optionalScope {
+	var out []optionalScope
+	for _, o := range optionalScopes {
+		if slices.Contains(s.cfg.Scopes, o.Scope) {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+func isOptionalField(k string) bool {
+	return slices.ContainsFunc(optionalScopes, func(o optionalScope) bool { return o.Field == k })
 }
 
 func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
@@ -510,15 +557,16 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		"code_challenge": req.Challenge, "code_challenge_method": "S256",
 		"resource": req.Resource, "state": req.State, "scope": strings.Join(req.Scopes, " "),
 	}
-	listed, appUpdates := consentScopes(req.Scopes)
-	if appUpdates == nil && s.offersAppUpdates() {
-		// claude.ai asks only for the scope in the 401 challenge
-		// (truenas:read), so the opt-in is offered whatever was requested (#65).
-		appUpdates = &consentScope{ScopeAppsUpdate, scopeText[ScopeAppsUpdate]}
+	listed := consentScopes(req.Scopes)
+	// claude.ai asks only for the scope in the 401 challenge (truenas:read),
+	// so each opt-in is offered whatever was requested (#65).
+	var opts []consentOpt
+	for _, o := range s.offeredOptional() {
+		opts = append(opts, consentOpt{o.Scope, scopeText[o.Scope], o.Field, o.Icon, o.Help})
 	}
 	pageHeaders(w)
 	_ = s.cfg.Site.Render(w, "consent", map[string]any{
-		"Origin": client.Origin, "Scopes": listed, "AppUpdates": appUpdates, "Fields": fields,
+		"Origin": client.Origin, "Scopes": listed, "Optional": opts, "Fields": fields,
 		"CSRF": s.cfg.Sessions.CSRFToken(sess), "Issuer": s.cfg.Issuer,
 	}, false)
 }
@@ -540,7 +588,7 @@ func (s *Server) handleConsent(w http.ResponseWriter, r *http.Request) {
 	}
 	v := url.Values{}
 	for k, vs := range r.PostForm {
-		if k != "csrf" && k != "decision" && k != "allow_app_updates" {
+		if k != "csrf" && k != "decision" && !isOptionalField(k) {
 			v[k] = vs
 		}
 	}
@@ -557,11 +605,13 @@ func (s *Server) handleConsent(w http.ResponseWriter, r *http.Request) {
 		redirectError(w, r, req, s.cfg.Issuer, oerr("access_denied", "the owner denied the request"))
 		return
 	}
-	// truenas:apps:update is granted only when its checkbox was ticked (D27),
-	// whether or not the client asked for it (#65).
-	req.Scopes = slices.DeleteFunc(req.Scopes, func(sc string) bool { return sc == ScopeAppsUpdate })
-	if r.PostForm.Get("allow_app_updates") == "1" && s.offersAppUpdates() {
-		req.Scopes = append(req.Scopes, ScopeAppsUpdate)
+	// Optional scopes are granted only when their checkbox was ticked and the
+	// feature is on (D27, D32), whether or not the client asked for them (#65).
+	req.Scopes = slices.DeleteFunc(req.Scopes, isOptionalScope)
+	for _, o := range s.offeredOptional() {
+		if r.PostForm.Get(o.Field) == "1" {
+			req.Scopes = append(req.Scopes, o.Scope)
+		}
 	}
 	if _, dup := s.seen.LoadOrStore(client.ID, struct{}{}); !dup {
 		// Lets the owner record the client_id (design §3.2, D26).

@@ -132,8 +132,8 @@ func newRig(t *testing.T, src Source, j Journal, mod func(*Options)) *rig {
 		mod(&o)
 	}
 	var scopes []string
-	if o.Updater != nil {
-		scopes = oauth.AppUpdateScopes
+	if o.Updater != nil || o.Logs != nil {
+		scopes = oauth.ScopesFor(o.Updater != nil, o.Logs != nil)
 	}
 	a := newAuthScopes(t, scopes)
 	if o.Verify == nil {

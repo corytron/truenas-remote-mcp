@@ -272,3 +272,18 @@ func TestEmptyFingerprintAllowed(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLoadAppLogs(t *testing.T) {
+	m := base()
+	if c, err := Load(nil, env(m), files(secrets), stat600); err != nil || c.AppLogs || c.SelfApp != "" {
+		t.Fatalf("default: %+v %v", c, err)
+	}
+	m[EnvAppLogs], m[EnvSelfApp] = "true", " mcp "
+	if c, err := Load(nil, env(m), files(secrets), stat600); err != nil || !c.AppLogs || c.SelfApp != "mcp" {
+		t.Fatalf("on: %+v %v", c, err)
+	}
+	m[EnvAppLogs] = "yes"
+	if _, err := Load(nil, env(m), files(secrets), stat600); err == nil {
+		t.Fatal("bad value accepted")
+	}
+}

@@ -1,0 +1,28 @@
+{
+  "container": "jellyfin",
+  "count": 5,
+  "lines": [
+    {
+      "text": "starting service",
+      "time": "2026-12-14T10:00:00Z"
+    },
+    {
+      "text": "INFO listening on :8080",
+      "time": "2026-12-14T10:00:01Z"
+    },
+    {
+      "text": "connecting with password=[redacted] to db",
+      "time": "2026-12-14T10:00:02Z"
+    },
+    {
+      "text": "upstream replied after Bearer [redacted] was sent",
+      "time": "2026-12-14T10:00:03Z"
+    },
+    {
+      "text": "plain line with\ttab andbell",
+      "time": "2026-12-14T10:00:04Z"
+    }
+  ],
+  "name": "jellyfin",
+  "truncated": false
+}

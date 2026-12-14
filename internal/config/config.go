@@ -38,6 +38,8 @@ const (
 	EnvPollInterval   = "TRUENAS_MCP_POLL_INTERVAL"        // default 1m
 	EnvLogLevel       = "TRUENAS_MCP_LOG_LEVEL"            // debug|info|warn|error, default info
 	EnvAppUpdates     = "TRUENAS_MCP_ENABLE_APP_UPDATES"   // "true" turns on update_app (design §5, D27); default off
+	EnvAppLogs        = "TRUENAS_MCP_ENABLE_APP_LOGS"      // "true" turns on get_app_logs (design §5, D32); default off
+	EnvSelfApp        = "TRUENAS_MCP_SELF_APP"             // optional: this server's own app name; get_app_logs refuses it (D32)
 )
 
 // Config is the validated configuration.
@@ -59,6 +61,10 @@ type Config struct {
 	// AppUpdates turns on the update_app tool and the truenas:apps:update
 	// scope (D27). Off unless the variable is exactly "true".
 	AppUpdates bool
+	// AppLogs turns on get_app_logs and the truenas:apps:logs scope (D32).
+	AppLogs bool
+	// SelfApp is the server's own app name, refused by get_app_logs (D32).
+	SelfApp string
 
 	// DevInsecureOwner allows starting without the passkey authenticator
 	// (#5). It only works when Listen is a loopback address.
@@ -118,6 +124,15 @@ func Load(args []string, getenv func(string) string, readFile func(string) ([]by
 	default:
 		return c, fmt.Errorf("config: %s must be true or false, got %q", EnvAppUpdates, v)
 	}
+
+	switch v := strings.ToLower(strings.TrimSpace(getenv(EnvAppLogs))); v {
+	case "", "false":
+	case "true":
+		c.AppLogs = true
+	default:
+		return c, fmt.Errorf("config: %s must be true or false, got %q", EnvAppLogs, v)
+	}
+	c.SelfApp = strings.TrimSpace(getenv(EnvSelfApp))
 
 	var errs []error
 	req := func(name, v string) {

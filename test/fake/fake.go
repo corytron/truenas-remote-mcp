@@ -146,6 +146,10 @@ type Server struct {
 	// lost reply); hideJobs makes core.get_jobs return no jobs.
 	dropWriteReply, hideJobs bool
 	writes                   []Call
+
+	logs     map[string][]string // container id -> lines (logs.go)
+	logSubs  map[string]*logSub
+	logTails []int
 }
 
 type conn struct {
@@ -631,6 +635,9 @@ func (s *Server) dispatch(c *conn, method string, params []json.RawMessage) (any
 		if len(params) == 1 {
 			_ = json.Unmarshal(params[0], &name)
 		}
+		if strings.HasPrefix(name, "app.container_log_follow:") {
+			return s.subscribeLogs(c, name)
+		}
 		if name != "alert.list" {
 			return nil, rpcErr(-32602, "unknown event", "EINVAL")
 		}
@@ -639,6 +646,8 @@ func (s *Server) dispatch(c *conn, method string, params []json.RawMessage) (any
 		s.subscribes++
 		s.mu.Unlock()
 		return "sub-1", nil
+	case "core.unsubscribe":
+		return s.unsubscribe(c, params)
 	}
 	role, known := methodRole[method]
 	if !known {
