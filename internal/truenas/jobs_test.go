@@ -117,3 +117,21 @@ func TestWaitJobCancelled(t *testing.T) {
 		t.Errorf("waiters left = %d", n)
 	}
 }
+
+// A finished job of another method for the same app never ends a lookup
+// (a lost-answer "stop" must not take an earlier "redeploy" as its own).
+func TestFindControlJobIgnoresOtherMethod(t *testing.T) {
+	s, c := jobRig(t)
+	since := time.Now()
+	if _, err := c.StartControl(context.Background(), "redeploy", "sonarr"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond) // the redeploy is final and cached
+	s.SetHideJobs(true)                 // only the cache and pushes can answer
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	j, err := c.FindControlJob(ctx, "stop", "sonarr", since, farPoll)
+	if err == nil || j.State == "SUCCESS" {
+		t.Fatalf("FindControlJob(stop) took another job: %+v, %v", j, err)
+	}
+}

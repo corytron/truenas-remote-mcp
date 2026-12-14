@@ -167,7 +167,9 @@ func (c *Client) WaitJob(ctx context.Context, id int64, poll time.Duration) (Job
 func (c *Client) FindJob(ctx context.Context, method, name string, since time.Time, poll time.Duration) (Job, error) {
 	arg, _ := json.Marshal(name)
 	return c.pollJob(ctx, poll, []any{[]any{"method", "=", method}}, Job{State: "RUNNING"}, func(j Job) bool {
-		return len(j.Arguments) > 0 && string(j.Arguments[0]) == string(arg) &&
+		// The method is checked here too: pushed and cached jobs are not
+		// filtered by the poll's method filter.
+		return j.Method == method && len(j.Arguments) > 0 && string(j.Arguments[0]) == string(arg) &&
 			j.TimeStarted != nil && !j.TimeStarted.Before(since.Add(-time.Second))
 	})
 }
