@@ -130,7 +130,7 @@ The container is both the MCP resource server and its own minimal authorization 
   |---|---|---|---|
   | `pool.query` | `POOL_READ` | `[[], {"select": ["name","status","healthy","status_code","status_detail","size","allocated","free","fragmentation","scan","topology"]}]` | |
   | `pool.scrub.query` | `POOL_READ` | `[[], {"select": ["pool_name","enabled","threshold","schedule"]}]` | |
-  | `disk.query` | `DISK_READ` | `[[], {"select": ["name","model","size","type","rotationrate","pool"]}]` | `serial`, `identifier`, `passwd` |
+  | `disk.query` | `DISK_READ` | `[[], {"select": ["name","model","size","type","rotationrate","pool"], "extra": {"pools": true}}]` (without `extra.pools`, `pool` is null, #84) | `serial`, `identifier`, `passwd` |
   | `disk.temperatures` | `REPORTING_READ` | `[]` → `{disk name: °C or null}` | |
   | `pool.snapshottask.query` | `SNAPSHOT_TASK_READ` | `[[], {"select": ["id","dataset","recursive","enabled","lifetime_value","lifetime_unit","naming_schema","schedule","state"]}]` | |
   | `update.status` | `SYSTEM_UPDATE_READ` | `[]` | |

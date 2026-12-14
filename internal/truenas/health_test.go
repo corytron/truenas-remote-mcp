@@ -25,7 +25,7 @@ func TestHealthReads(t *testing.T) {
 	if sc, err := c.PoolScrubs(ctx); err != nil || sc[0].Schedule.String() != "00 00 * * 7" {
 		t.Fatalf("PoolScrubs = %+v, %v", sc, err)
 	}
-	if d, err := c.Disks(ctx); err != nil || d[0].Name != "sda" {
+	if d, err := c.Disks(ctx); err != nil || d[0].Name != "sda" || d[0].Pool == nil || *d[0].Pool != "tank" {
 		t.Fatalf("Disks = %+v, %v", d, err)
 	}
 	if tm, err := c.DiskTemperatures(ctx); err != nil || tm["sda"] == nil || *tm["sda"] != 31 {

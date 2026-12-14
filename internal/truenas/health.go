@@ -246,7 +246,10 @@ func (c *Client) PoolScrubs(ctx context.Context) (out []PoolScrub, err error) {
 
 // Disks runs disk.query.
 func (c *Client) Disks(ctx context.Context) (out []Disk, err error) {
-	err = c.query(ctx, "disk.query", sel("name", "model", "size", "type", "rotationrate", "pool"), &out)
+	// pool is filled only when asked for with extra.pools (TrueNAS 25.10, #84).
+	q := sel("name", "model", "size", "type", "rotationrate", "pool")
+	q[1].(map[string]any)["extra"] = map[string]any{"pools": true}
+	err = c.query(ctx, "disk.query", q, &out)
 	return
 }
 
