@@ -203,7 +203,7 @@ var (
 	// A secret-looking key, then = or :, then its value: a quoted string or
 	// the run up to white space. For authorization the whole rest of the line
 	// goes (the value is "Scheme credentials").
-	authRE   = regexp.MustCompile(`(?i)(authorization["']?\s*[=:]\s*).*`)
+	authRE = regexp.MustCompile(`(?i)(authorization["']?\s*[=:]\s*).*`)
 	// The key may carry a suffix (AWS_SECRET_ACCESS_KEY, token_hash); short
 	// keys (pass, pwd) must stand alone so "passed: 3" survives (#94 review).
 	secretRE = regexp.MustCompile(`(?i)((?:(?:password|passwd|secret|token|api[_-]?key|credential|private[_-]?key)[\w-]*|\b(?:pass|pwd))["']?\s*[=:]\s*)(?:"[^"]*"?|'[^']*'?|\S+)`)
