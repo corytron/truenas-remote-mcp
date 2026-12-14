@@ -166,7 +166,7 @@ Official MCP Go SDK (`modelcontextprotocol/go-sdk`, pinned v1.9.x), streamable H
 |---|---|
 | `list_alerts` | Every current, non-dismissed alert, including TrueNAS's combined `AppUpdate` alert |
 | `list_app_updates` | Every installed app with `upgrade_available` and/or `image_updates_available`, with installed and latest versions |
-| `get_changes(cursor?)` | Changes since `cursor` and the next cursor (§6). With no cursor: the current state as a baseline plus a cursor |
+| `get_changes(cursor?)` | Changes since `cursor` and the next cursor (§6). With no cursor: the current state as a baseline plus a cursor. The description explains `health_changed` and says the facts listed after a fresh start are the starting state (#76) |
 | `get_pools` | Each pool's health, capacity, device errors, last scrub and scrub schedule (D30) |
 | `get_disks` | Each disk's model, size, type, pool and temperature (D30) |
 | `get_snapshot_tasks` | Each periodic snapshot task with its schedule, retention and last result (D30) |

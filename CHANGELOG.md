@@ -9,6 +9,9 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ## Unreleased
 
+### Fixed
+- Claude is now told what `health_changed` entries mean, and that the first sync after a fresh start or an upgrade lists the current health facts as the starting state. Before this, Claude could leave health changes out of its answers (#76).
+
 ## 1.0 beta 5 (2026-12-14)
 
 Claude's change feed now reports health changes too: a pool going degraded, a scrub finishing, a pool filling up, a failed snapshot task, a TrueNAS update, a reboot needed, a certificate expiring, or an app stopping or crashing.
