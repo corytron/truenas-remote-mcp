@@ -58,7 +58,7 @@ var methodRole = map[string]string{
 }
 
 // healthReply is the canned answer of each health read (placeholder data).
-func healthReply(method string) (any, bool) {
+func healthReply(method string, params []json.RawMessage) (any, bool) {
 	switch method {
 	case "pool.query":
 		return []any{map[string]any{"name": "tank", "status": "ONLINE", "healthy": true, "status_code": "OK",
@@ -70,7 +70,19 @@ func healthReply(method string) (any, bool) {
 		return []any{map[string]any{"pool_name": "tank", "enabled": true, "threshold": 35,
 			"schedule": map[string]any{"minute": "00", "hour": "00", "dom": "*", "month": "*", "dow": "7"}}}, true
 	case "disk.query":
-		return []any{map[string]any{"name": "sda", "model": "Example Disk", "size": 4000000000000, "type": "HDD", "rotationrate": 7200, "pool": "tank"}}, true
+		// Like TrueNAS 25.10, pool is filled only with extra.pools (#84).
+		var pool any
+		if len(params) > 1 {
+			var o struct {
+				Extra struct {
+					Pools bool `json:"pools"`
+				} `json:"extra"`
+			}
+			if json.Unmarshal(params[1], &o) == nil && o.Extra.Pools {
+				pool = "tank"
+			}
+		}
+		return []any{map[string]any{"name": "sda", "model": "Example Disk", "size": 4000000000000, "type": "HDD", "rotationrate": 7200, "pool": pool}}, true
 	case "disk.temperatures":
 		return map[string]any{"sda": 31.0}, true
 	case "pool.snapshottask.query":
@@ -649,7 +661,7 @@ func (s *Server) dispatch(c *conn, method string, params []json.RawMessage) (any
 		s.denied = append(s.denied, method)
 		return nil, rpcErr(-32001, "Not authorized", "EACCES")
 	}
-	if v, ok := healthReply(method); ok {
+	if v, ok := healthReply(method, params); ok {
 		return v, nil
 	}
 	switch method {

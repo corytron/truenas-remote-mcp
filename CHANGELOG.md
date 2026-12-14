@@ -9,6 +9,9 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ## Unreleased
 
+### Fixed
+- `get_disks` now reports each disk's pool. TrueNAS fills it in only when asked, and we weren't asking (#84).
+
 ## 1.0 beta 7 (2026-12-14)
 
 The log now shows which client connected and how many tools it was sent, so a client showing an old tool list can be spotted.
