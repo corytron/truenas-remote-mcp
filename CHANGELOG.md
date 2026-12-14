@@ -9,6 +9,10 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ## Unreleased
 
+## 1.0 beta 5 (2026-12-14)
+
+Claude's change feed now reports health changes too: a pool going degraded, a scrub finishing, a pool filling up, a failed snapshot task, a TrueNAS update, a reboot needed, a certificate expiring, or an app stopping or crashing.
+
 ### Added
 - `get_changes` now reports health changes as `health_changed` entries: a pool's status, last scrub or capacity band (80% and 90%), a snapshot task starting or ceasing to fail, a TrueNAS update becoming available, a reboot becoming required, a certificate nearing expiry (30 days) or expiring, and an app changing state. The baseline lists the current facts under `health`. Health is polled every 15 minutes and needs the same read roles as the health tools; the first poll after upgrading reports every pool, snapshot task, certificate and app once. The server also keeps a daily pool capacity sample for later forecasts (#64).
 
