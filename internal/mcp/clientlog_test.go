@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type syncBuf struct {
@@ -52,5 +54,30 @@ func TestClientLog(t *testing.T) {
 func TestShort(t *testing.T) {
 	if got := short("a\x1b[31mb" + strings.Repeat("x", 100)); strings.ContainsRune(got, 0x1b) || len([]rune(got)) != 80 {
 		t.Fatalf("short = %q", got)
+	}
+}
+
+// Every tools/call logs one "tool call" line with the tool, ms, app count,
+// result and client_id (D34).
+func TestToolTiming(t *testing.T) {
+	var buf syncBuf
+	r := newRig(t, &stubSource{st: live()}, newStore(t), func(o *Options) { o.Log = slog.New(slog.NewJSONHandler(&buf, nil)) })
+	cs := r.session(t)
+	if _, err := cs.CallTool(context.Background(), &sdk.CallToolParams{Name: "list_alerts"}); err != nil {
+		t.Fatal(err)
+	}
+	var line string
+	for _, l := range strings.Split(buf.String(), "\n") {
+		if strings.Contains(l, `"msg":"tool call"`) {
+			line = l
+		}
+	}
+	for _, want := range []string{`"level":"INFO"`, `"tool":"list_alerts"`, `"ms":`, `"result":"ok"`, `"client_id":`} {
+		if !strings.Contains(line, want) {
+			t.Errorf("line lacks %s: %s", want, line)
+		}
+	}
+	if strings.Contains(line, `"apps":`) {
+		t.Errorf("apps on a tool with no names: %s", line)
 	}
 }

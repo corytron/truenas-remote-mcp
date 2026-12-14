@@ -3,6 +3,7 @@ package truenas_test
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -86,16 +87,46 @@ func TestAppStats(t *testing.T) {
 	s := fake.New(fake.Options{})
 	defer s.Close()
 	c := start(t, s, nil)
+	var mu sync.Mutex
+	var idle func()
+	c.SetStatsClock(func(d time.Duration, f func()) func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if d != 5*time.Minute {
+			t.Errorf("idle = %v", d)
+		}
+		idle = f
+		return func() bool { return true }
+	})
 	waitSync(t, c)
 	got, err := c.AppStats(context.Background())
 	if err != nil || len(got) != 2 || got[0].Name != "nextcloud" || got[0].NetRxPerSec != 1024 || got[0].MemoryBytes != 536870912 || got[0].BlkioWrite != 8192 {
 		t.Fatalf("AppStats = %+v, %v", got, err)
 	}
+	// Warm (D34): the subscription stays open and the next call answers at
+	// once from the sample it holds.
+	start := time.Now()
+	if got, err = c.AppStats(context.Background()); err != nil || len(got) != 2 || time.Since(start) > 40*time.Millisecond {
+		t.Fatalf("warm AppStats = %+v, %v after %v", got, err, time.Since(start))
+	}
+	if s.Unsubscribes() != 0 {
+		t.Errorf("unsubscribes while warm = %d", s.Unsubscribes())
+	}
+	// 5 min after the last call the idle timer closes it.
+	mu.Lock()
+	f := idle
+	mu.Unlock()
+	f()
 	for i := 0; i < 50 && s.Unsubscribes() == 0; i++ {
 		time.Sleep(20 * time.Millisecond)
 	}
 	if s.Unsubscribes() != 1 {
 		t.Errorf("unsubscribes = %d", s.Unsubscribes())
+	}
+	// The next call is cold again and waits for a first event.
+	start = time.Now()
+	if got, err = c.AppStats(context.Background()); err != nil || len(got) != 2 || time.Since(start) < 30*time.Millisecond {
+		t.Fatalf("cold AppStats = %+v, %v after %v", got, err, time.Since(start))
 	}
 	// The alert subscription still works.
 	s.AddAlert("TestKlass", "WARNING", "after stats")
@@ -106,6 +137,26 @@ func TestAppStats(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Error("alert event not applied after app.stats")
+}
+
+// A link drop ends the warm subscription; the next call starts a new one.
+func TestAppStatsWarmEndsOnDrop(t *testing.T) {
+	s := fake.New(fake.Options{})
+	defer s.Close()
+	c := start(t, s, nil)
+	waitSync(t, c)
+	if _, err := c.AppStats(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	s.DropConnections()
+	var err error
+	for i := 0; i < 100; i++ {
+		time.Sleep(30 * time.Millisecond)
+		if _, err = c.AppStats(context.Background()); err == nil {
+			return
+		}
+	}
+	t.Fatalf("AppStats after reconnect: %v", err)
 }
 
 func TestAppStatsWithoutRole(t *testing.T) {

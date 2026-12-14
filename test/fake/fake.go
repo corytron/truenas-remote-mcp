@@ -142,6 +142,8 @@ type Server struct {
 	denied       []string // methods refused for lack of a role
 	unsubscribes int
 	subscribes   int
+	jobSubs      int  // core.get_jobs subscriptions made
+	noJobEvents  bool // SetJobEvents(false): the fake never pushes job events
 
 	jobs     map[int64]map[string]any
 	jobState string // final state of the next jobs: SUCCESS (default), FAILED or RUNNING (never ends)
@@ -165,6 +167,7 @@ type Server struct {
 type conn struct {
 	ws         *websocket.Conn
 	subscribed bool
+	jobsub     bool // subscribed to core.get_jobs (guarded by Server.mu)
 	authed     bool
 	wmu        sync.Mutex
 }
@@ -559,7 +562,56 @@ func (s *Server) startJobLocked(method string, params []json.RawMessage) int64 {
 		}
 	}
 	s.jobs[id] = job
+	s.pushJobLocked("ADDED", id)
+	if fin, ok := job["_final"]; ok && s.jobDur > 0 {
+		_ = fin
+		time.AfterFunc(s.jobDur, func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.pushJobLocked("CHANGED", id)
+		})
+	}
 	return id
+}
+
+// SetJobEvents turns the pushed core.get_jobs events on (the default) or off,
+// so a test can exercise the polling fallback.
+func (s *Server) SetJobEvents(on bool) { s.mu.Lock(); s.noJobEvents = !on; s.mu.Unlock() }
+
+// JobSubscribes is how many core.subscribe("core.get_jobs") calls were made.
+func (s *Server) JobSubscribes() int { s.mu.Lock(); defer s.mu.Unlock(); return s.jobSubs }
+
+// pushJobLocked sends job id as a collection_update (ADDED or CHANGED, full
+// job in fields) to the connections subscribed to core.get_jobs. The caller
+// holds s.mu; the writes happen on their own goroutine.
+func (s *Server) pushJobLocked(kind string, id int64) {
+	if s.noJobEvents || s.hideJobs {
+		return
+	}
+	j := cloneMap(s.jobs[id])
+	if fin, ok := j["_final"]; ok {
+		if !time.Now().Before(s.jobEnd[id]) {
+			j["state"], j["error"] = fin, j["_error"]
+		}
+		delete(j, "_final")
+		delete(j, "_error")
+	}
+	var cs []*conn
+	for c := range s.conns {
+		if c.jobsub {
+			cs = append(cs, c)
+		}
+	}
+	if len(cs) == 0 {
+		return
+	}
+	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": "collection_update",
+		"params": map[string]any{"msg": kind, "collection": "core.get_jobs", "id": id, "fields": j}})
+	go func() {
+		for _, c := range cs {
+			c.write(b)
+		}
+	}()
 }
 
 // ---- scripting: bad frames ----
@@ -695,6 +747,13 @@ func (s *Server) dispatch(c *conn, method string, params []json.RawMessage) (any
 		}
 		if strings.HasPrefix(name, "app.stats:") {
 			return s.subscribeStats(c, name)
+		}
+		if name == "core.get_jobs" {
+			s.mu.Lock()
+			c.jobsub = true
+			s.jobSubs++
+			s.mu.Unlock()
+			return "sub-jobs", nil
 		}
 		if name != "alert.list" {
 			return nil, rpcErr(-32602, "unknown event", "EINVAL")

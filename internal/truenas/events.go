@@ -16,7 +16,7 @@ const (
 	SourceAppStats = "app.stats"
 )
 
-var readSources = map[string]bool{SourceAppLogs: true, SourceAppStats: true}
+var readSources = map[string]bool{SourceAppLogs: true, SourceAppStats: true, SourceJobs: true}
 
 // ErrSourceRefused is returned for an event source that is not allowlisted.
 var ErrSourceRefused = errors.New("truenas: event source is not an allowlisted read")

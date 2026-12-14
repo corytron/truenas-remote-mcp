@@ -67,7 +67,7 @@ func TestAppLogsStoppedAppSurfacesError(t *testing.T) {
 
 func TestSubscribeRefusesOtherSources(t *testing.T) {
 	_, c := logRig(t)
-	for _, n := range []string{"alert.list", "app.upgrade", "core.get_jobs:{}"} {
+	for _, n := range []string{"alert.list", "app.upgrade", "app.config:{}"} {
 		if _, err := c.Subscribe(context.Background(), n); !errors.Is(err, truenas.ErrSourceRefused) {
 			t.Errorf("Subscribe(%q) = %v", n, err)
 		}

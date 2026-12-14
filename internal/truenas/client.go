@@ -162,6 +162,9 @@ type Client struct {
 	resyncng bool
 	status   Status
 	subs     map[string][]*Subscription // event-source subscriptions by name (events.go)
+
+	jobs  jobHub    // job-completion waiters (jobs.go; own lock)
+	stats statsWarm // warm app.stats subscription (stats.go; own lock)
 }
 
 // New validates cfg and returns a Client. It does not connect; call Run.
@@ -463,6 +466,15 @@ func (c *Client) setup(ctx context.Context, conn *websocket.Conn, sid uint64) er
 	if err := c.callOn(ctx, conn, "core.subscribe", []any{"alert.list"}, nil); err != nil {
 		return fmt.Errorf("subscribe: %w", err)
 	}
+	// The standing job subscription (D34). A failure is not fatal: waiters
+	// fall back to polling.
+	if err := c.callOn(ctx, conn, "core.subscribe", []any{SourceJobs}, nil); err != nil {
+		var re *RPCError
+		if !errors.As(err, &re) {
+			return fmt.Errorf("subscribe jobs: %w", err)
+		}
+		c.log.Warn("core.get_jobs subscription failed; job waits fall back to polling", "err", err)
+	}
 	var list []Alert
 	if err := c.callOn(ctx, conn, "alert.list", []any{}, &list); err != nil {
 		return fmt.Errorf("alert.list: %w", err)
@@ -600,6 +612,11 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn) error {
 			continue
 		}
 		if f.Method == "collection_update" {
+			var u collectionUpdate
+			if json.Unmarshal(f.Params, &u) == nil && u.Collection == SourceJobs {
+				c.handleJobEvent(u)
+				continue
+			}
 			if c.dispatchSource(f.Params) {
 				continue
 			}
