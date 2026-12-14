@@ -9,6 +9,10 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ## Unreleased
 
+## 1.0 beta 8 (2026-12-14)
+
+The disk list now shows which pool each disk belongs to.
+
 ### Fixed
 - `get_disks` now reports each disk's pool. TrueNAS fills it in only when asked, and we weren't asking (#84).
 
