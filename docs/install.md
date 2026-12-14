@@ -93,12 +93,14 @@ You do **not** need SSH, Docker on your computer, or any file editing. Everythin
 
 ## Part 1. The TrueNAS service user, privilege and API key
 
-The server logs in to TrueNAS with an **API key** (a long random string that acts as a login for programs) belonging to a user that can do almost nothing else. You create three things: the user `truenas-mcp`, a **privilege** (a TrueNAS permission set given to a group) with exactly two **roles** (named permissions inside TrueNAS), and the key.
+The server logs in to TrueNAS with an **API key** (a long random string that acts as a login for programs) belonging to a user that can do almost nothing else. You create three things: the user `truenas-mcp`, a **privilege** (a TrueNAS permission set given to a group) with a short list of **roles** (named permissions inside TrueNAS), and the key.
 
 First decide whether Claude may **update apps** (Part 8, `update_app`):
 
-- **No (read only):** the roles are `ALERT_LIST_READ` and `APPS_READ`.
-- **Yes:** the roles are `ALERT_LIST_READ` and `APPS_WRITE`, and in Part 3 you set `TRUENAS_MCP_ENABLE_APP_UPDATES` to `true`.
+- **No (read only):** the core roles are `ALERT_LIST_READ` and `APPS_READ`.
+- **Yes:** the core roles are `ALERT_LIST_READ` and `APPS_WRITE`, and in Part 3 you set `TRUENAS_MCP_ENABLE_APP_UPDATES` to `true`.
+
+Then decide whether Claude may also read **health** (pools, disks, snapshot tasks, system status). We recommend these seven read-only roles: `POOL_READ`, `DISK_READ`, `REPORTING_READ`, `SNAPSHOT_TASK_READ`, `SYSTEM_UPDATE_READ`, `SYSTEM_GENERAL_READ` and `CERTIFICATE_READ`. Each is optional: leave one out and only the tool that needs it (`get_pools`, `get_disks`, `get_snapshot_tasks` or `get_system_status`) answers "add the role to the service account's privilege". `list_apps` needs only `APPS_READ`.
 
 > **Important:** `APPS_WRITE` also allows creating apps, which amounts to full control of the NAS, held by a key in an internet-facing container (see "What Claude can and cannot do" above, and D27). The server only calls the update methods, but choose it only if you accept that risk. You can switch later: edit the privilege's roles and the YAML flag.
 
@@ -129,17 +131,17 @@ You should now see `truenas-mcp` in the users list. If you open it again with **
 1. Go to **Credentials > Groups** and click the **Privileges** button, then **Add**. The **New Privilege** screen opens.
 2. **Name:** `truenas-mcp`. (It cannot be changed later.)
 3. **Local Groups:** choose `truenas-mcp`. **Do not skip this:** a privilege with no group gives nobody anything, and Step 3 then fails.
-4. **Roles:** choose exactly two: `ALERT_LIST_READ`, and `APPS_READ` (read only) or `APPS_WRITE` (app updates, see the choice above). Nothing else.
+4. **Roles:** choose `ALERT_LIST_READ`, and `APPS_READ` (read only) or `APPS_WRITE` (app updates, see the choice above), plus the seven health roles if you want them: `POOL_READ`, `DISK_READ`, `REPORTING_READ`, `SNAPSHOT_TASK_READ`, `SYSTEM_UPDATE_READ`, `SYSTEM_GENERAL_READ` and `CERTIFICATE_READ`. Nothing else.
 5. Leave **Web Shell Access** cleared.
 6. Click **Save**.
 
-You should now see `truenas-mcp` in the privileges list, with the group `truenas-mcp` and the two roles. If the group column is empty, click **Edit** on the row, add `truenas-mcp` under **Local Groups**, and save again.
+You should now see `truenas-mcp` in the privileges list, with the group `truenas-mcp` and the roles you chose. If the group column is empty, click **Edit** on the row, add `truenas-mcp` under **Local Groups**, and save again.
 
-> **Important:** never pick **Readonly Admin** instead of the two roles: it lets the key read the whole system. `APPS_WRITE` already includes `APPS_READ`; do not add both.
+> **Important:** never pick **Readonly Admin** (`READONLY_ADMIN`), alone or with the others: it bundles every read role, API keys and file data included. Do not add any other role either. `APPS_WRITE` already includes `APPS_READ`; do not add both.
 
 *Checked on a live TrueNAS 25.10 system by a tester: the **Roles** list offers both roles.*
 
-<!-- screenshot: New Privilege with Local Groups truenas-mcp and the two roles selected -->
+<!-- screenshot: New Privilege with Local Groups truenas-mcp and the roles selected -->
 
 ### Step 3: create the API key (in the web shell)
 
@@ -183,10 +185,12 @@ Use this instead of Steps 1 and 2 if you prefer commands, or if a form does not 
 3. Create the privilege, with the group's **GID** (here `3001`). For app updates, write `APPS_WRITE` instead of `APPS_READ`:
 
    ```
-   midclt call privilege.create '{"name": "truenas-mcp", "local_groups": [3001], "ds_groups": [], "roles": ["ALERT_LIST_READ", "APPS_READ"], "web_shell": false}'
+   midclt call privilege.create '{"name": "truenas-mcp", "local_groups": [3001], "ds_groups": [], "roles": ["ALERT_LIST_READ", "APPS_READ", "POOL_READ", "DISK_READ", "REPORTING_READ", "SNAPSHOT_TASK_READ", "SYSTEM_UPDATE_READ", "SYSTEM_GENERAL_READ", "CERTIFICATE_READ"], "web_shell": false}'
    ```
 
-   You should see a JSON object with `"name": "truenas-mcp"` and the two roles.
+   The last seven roles are the optional health roles; drop any you do not want.
+
+   You should see a JSON object with `"name": "truenas-mcp"` and the roles you gave.
 4. Create the user, with the group's **ID** (here `45`):
 
    ```
@@ -726,7 +730,7 @@ Installs made before this version used a user, group and privilege named `mcp-re
 
 1. **The user:** **Credentials > Users**, `mcp-reader` > **Edit**, change **Username** to `truenas-mcp`, **Save**.
 2. **The group:** **Credentials > Groups**, `mcp-reader` > **Edit**, change **Name** to `truenas-mcp`, **Save**.
-3. **The privilege:** privilege names cannot be changed. Under **Credentials > Groups > Privileges**, create a new one named `truenas-mcp` with **Local Groups** `truenas-mcp` and the roles you chose in Part 1 (`ALERT_LIST_READ` with `APPS_READ` or `APPS_WRITE`). Then delete the old `mcp-read-alerts-apps`.
+3. **The privilege:** privilege names cannot be changed. Under **Credentials > Groups > Privileges**, create a new one named `truenas-mcp` with **Local Groups** `truenas-mcp` and the roles you chose in Part 1 (`ALERT_LIST_READ` with `APPS_READ` or `APPS_WRITE`, and the optional health roles). Then delete the old `mcp-read-alerts-apps`.
 4. **A new key:** keys made before a rename are not reliable (this was tested). In **System > Shell**, run the Part 1, Step 3 command (with a new name such as `truenas-remote-mcp-2`) and copy the key.
 5. **The app:** edit it, set `TRUENAS_MCP_NAS_USER` to `truenas-mcp` and `TRUENAS_MCP_NAS_API_KEY` to the new key (and `TRUENAS_MCP_ENABLE_APP_UPDATES` if you want app updates), then **Save**. The log should show no `truenas session ended` warnings.
 6. **The old key:** find its id with `midclt call api_key.query '[["username", "=", "truenas-mcp"]]' | jq -c '.[] | {id, name}'` and delete it with `midclt call api_key.delete <id>`.

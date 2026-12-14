@@ -18,7 +18,9 @@ import (
 )
 
 // readMethods are the only non-write methods the client sends (design §4).
-var readMethods = []string{"alert.list", "app.query", "app.upgrade_summary", "auth.login_ex", "core.get_jobs", "core.subscribe"}
+var readMethods = []string{"alert.list", "app.query", "app.upgrade_summary", "auth.login_ex", "core.get_jobs", "core.subscribe",
+	"certificate.query", "disk.query", "disk.temperatures", "pool.query", "pool.scrub.query", "pool.snapshottask.query",
+	"system.reboot.info", "system.version", "update.config", "update.status"}
 
 // TestWriteAllowlist pins the write path (D27): writeMethods is exactly
 // app.upgrade and app.pull_images, every method literal the package passes to
@@ -120,5 +122,37 @@ func TestCallWriteRefuses(t *testing.T) {
 	// An allowlisted method gets past the check (and fails only for want of a connection).
 	if err := c.callWrite(context.Background(), "app.upgrade", nil, nil); !errors.Is(err, ErrNotConnected) {
 		t.Errorf("callWrite(app.upgrade) = %v, want ErrNotConnected", err)
+	}
+}
+
+// TestNeverSelectOrCall (D30): no string literal in the package names a
+// field the health reads must never select, or a method it must never call.
+func TestNeverSelectOrCall(t *testing.T) {
+	forbidden := map[string]bool{
+		"serial": true, "identifier": true, "passwd": true, // disk.query
+		"privatekey": true, "certificate": true, "csr": true, // certificate.query
+		"app.config": true, "system.info": true, "boot.get_state": true, "mail.send": true,
+	}
+	fset := token.NewFileSet()
+	files, _ := filepath.Glob("*.go")
+	if len(files) == 0 {
+		t.Fatal("no Go files to scan")
+	}
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		af, err := parser.ParseFile(fset, f, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(af, func(n ast.Node) bool {
+			if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+				if v, _ := strconv.Unquote(lit.Value); forbidden[v] {
+					t.Errorf("%s: forbidden literal %s", fset.Position(lit.Pos()), lit.Value)
+				}
+			}
+			return true
+		})
 	}
 }

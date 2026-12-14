@@ -1,0 +1,82 @@
+package truenas_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/corytron/truenas-remote-mcp/internal/truenas"
+	"github.com/corytron/truenas-remote-mcp/test/fake"
+)
+
+func TestHealthReads(t *testing.T) {
+	s := fake.New(fake.Options{})
+	defer s.Close()
+	s.SetRoles(fake.RoleAlertListRead, fake.RoleAppsRead, "POOL_READ", "DISK_READ", "REPORTING_READ",
+		"SNAPSHOT_TASK_READ", "SYSTEM_UPDATE_READ", "SYSTEM_GENERAL_READ", "CERTIFICATE_READ")
+	c := start(t, s, nil)
+	waitSync(t, c)
+	ctx := context.Background()
+
+	pools, err := c.Pools(ctx)
+	if err != nil || len(pools) != 1 || pools[0].Name != "tank" || !pools[0].Fragmentation.Set || pools[0].Fragmentation.V != 3 {
+		t.Fatalf("Pools = %+v, %v", pools, err)
+	}
+	if sc, err := c.PoolScrubs(ctx); err != nil || sc[0].Schedule.String() != "00 00 * * 7" {
+		t.Fatalf("PoolScrubs = %+v, %v", sc, err)
+	}
+	if d, err := c.Disks(ctx); err != nil || d[0].Name != "sda" {
+		t.Fatalf("Disks = %+v, %v", d, err)
+	}
+	if tm, err := c.DiskTemperatures(ctx); err != nil || tm["sda"] == nil || *tm["sda"] != 31 {
+		t.Fatalf("DiskTemperatures = %+v, %v", tm, err)
+	}
+	if _, err := c.SnapshotTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if u, err := c.UpdateStatus(ctx); err != nil || u.Code != "NORMAL" {
+		t.Fatalf("UpdateStatus = %+v, %v", u, err)
+	}
+	if u, err := c.UpdateConfig(ctx); err != nil || !u.Autocheck {
+		t.Fatalf("UpdateConfig = %+v, %v", u, err)
+	}
+	if _, err := c.RebootInfo(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := c.Version(ctx); err != nil || v != "TrueNAS-25.10.8" {
+		t.Fatalf("Version = %q, %v", v, err)
+	}
+	if cs, err := c.Certificates(ctx); err != nil || len(cs) != 1 {
+		t.Fatalf("Certificates = %+v, %v", cs, err)
+	}
+}
+
+func TestHealthReadWithoutRole(t *testing.T) {
+	s := fake.New(fake.Options{})
+	defer s.Close()
+	c := start(t, s, nil) // default roles: alerts and apps only
+	waitSync(t, c)
+	_, err := c.Pools(context.Background())
+	var na *truenas.NotAuthorizedError
+	if !errors.Is(err, truenas.ErrNotAuthorized) || !errors.As(err, &na) || na.Method != "pool.query" {
+		t.Fatalf("Pools without role = %v", err)
+	}
+	// A method with no role still works.
+	if _, err := c.Version(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// app.query without APPS_READ is a NotAuthorizedError too, so list_apps can
+// answer missing_role (review of #67).
+func TestAppsWithoutRole(t *testing.T) {
+	s := fake.New(fake.Options{Roles: []string{"ALERT_LIST_READ"}})
+	defer s.Close()
+	c := start(t, s, nil)
+	waitSync(t, c)
+	_, err := c.Apps(context.Background())
+	var na *truenas.NotAuthorizedError
+	if !errors.As(err, &na) || na.Method != "app.query" {
+		t.Fatalf("Apps without role = %v", err)
+	}
+}

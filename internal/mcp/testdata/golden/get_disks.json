@@ -1,0 +1,22 @@
+{
+  "count": 2,
+  "disks": [
+    {
+      "model": "Example HDD",
+      "name": "sda",
+      "pool": "tank",
+      "rotation_rpm": 7200,
+      "size_bytes": 4000000000000,
+      "temperature_c": 31,
+      "type": "HDD"
+    },
+    {
+      "model": "Example SSD",
+      "name": "sdb",
+      "size_bytes": 480000000000,
+      "type": "SSD"
+    }
+  ],
+  "last_sync": "2026-12-01T11:00:00Z",
+  "reachable": true
+}

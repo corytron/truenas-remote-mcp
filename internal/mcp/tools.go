@@ -20,6 +20,17 @@ import (
 type Source interface {
 	Snapshot() ([]truenas.Alert, uint64, truenas.State)
 	Apps(ctx context.Context) ([]truenas.App, error)
+	// Health reads (D30). A refused method returns *truenas.NotAuthorizedError.
+	Pools(ctx context.Context) ([]truenas.Pool, error)
+	PoolScrubs(ctx context.Context) ([]truenas.PoolScrub, error)
+	Disks(ctx context.Context) ([]truenas.Disk, error)
+	DiskTemperatures(ctx context.Context) (map[string]*float64, error)
+	SnapshotTasks(ctx context.Context) ([]truenas.SnapshotTask, error)
+	UpdateStatus(ctx context.Context) (truenas.UpdateStatus, error)
+	UpdateConfig(ctx context.Context) (truenas.UpdateConfig, error)
+	RebootInfo(ctx context.Context) (truenas.RebootInfo, error)
+	Version(ctx context.Context) (string, error)
+	Certificates(ctx context.Context) ([]truenas.Certificate, error)
 }
 
 // Journal is the change tracker's read side (satisfied by *changes.Store).
@@ -167,6 +178,7 @@ type tools struct {
 	j        Journal
 	log      *slog.Logger
 	pageSize int
+	now      func() time.Time
 }
 
 func ts(t time.Time) string {
