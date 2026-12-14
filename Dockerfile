@@ -21,7 +21,8 @@ FROM gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb3
 ARG VERSION=dev
 ARG COMMIT=unknown
 ARG DATE=unknown
-LABEL org.opencontainers.image.title="truenas-remote-mcp" \
+LABEL io.modelcontextprotocol.server.name="io.github.corytron/truenas-remote-mcp" \
+      org.opencontainers.image.title="truenas-remote-mcp" \
       org.opencontainers.image.source="https://github.com/corytron/truenas-remote-mcp" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.version="${VERSION}" \
