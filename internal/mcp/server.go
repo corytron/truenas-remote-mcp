@@ -142,7 +142,11 @@ func NewServer(o Options) *sdk.Server {
 	sdk.AddTool(s, &sdk.Tool{
 		Name:  "get_changes",
 		Title: "Get changes since last call",
-		Description: "What changed (alerts appearing, clearing or changing level; app updates appearing or being applied; NAS unreachable/reachable) since the cursor. " +
+		Description: "What changed (alerts appearing, clearing or changing level; app updates appearing or being applied; NAS unreachable/reachable; health facts changing) since the cursor. " +
+			"A health_changed entry names a fact by type, subject and fact (pool status, scrub, capacity band; snapshot task state; " +
+			"TrueNAS update and reboot; certificate expiry; app state) with its value and prev_value: no prev_value means the fact appeared, " +
+			"no value means it went away. After a fresh start the server lists every current fact once with no prev_value: " +
+			"that is the starting state, not news. The baseline carries the current facts as health. " +
 			"With no cursor it returns the current state as a baseline plus a cursor. Store the returned cursor and pass it next time; " +
 			"if has_more is true call again at once with the new cursor. reset=true means the cursor was too old and the baseline replaces what you held. " +
 			"Alert level scale (level_rank):\n" + levelTable() + untrustedNote,
