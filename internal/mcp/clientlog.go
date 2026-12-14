@@ -2,8 +2,10 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"slices"
+	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -61,4 +63,65 @@ func short(s string) string {
 		r = r[:80]
 	}
 	return string(r)
+}
+
+// toolTiming logs one INFO "tool call" line per tools/call (D34): the tool,
+// how long the connector took in ms, the app count for tools that take
+// names, the result (ok or the error code) and the OAuth client_id, so a
+// slow answer can be split between the connector and the client.
+func toolTiming(log *slog.Logger, now func() time.Time) sdk.Middleware {
+	return func(next sdk.MethodHandler) sdk.MethodHandler {
+		return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
+			if method != "tools/call" {
+				return next(ctx, method, req)
+			}
+			start := now()
+			res, err := next(ctx, method, req)
+			attrs := []any{"ms", now().Sub(start).Milliseconds()}
+			if p, ok := req.GetParams().(*sdk.CallToolParamsRaw); ok && p != nil {
+				attrs = append([]any{"tool", short(p.Name)}, attrs...)
+				var a struct {
+					Name  string   `json:"name"`
+					Names []string `json:"names"`
+				}
+				if json.Unmarshal(p.Arguments, &a) == nil {
+					if n := len(a.Names) + min(len(a.Name), 1); n > 0 {
+						attrs = append(attrs, "apps", n)
+					}
+				}
+			}
+			attrs = append(attrs, "result", toolResult(res, err))
+			if ex := req.GetExtra(); ex != nil && ex.TokenInfo != nil {
+				if c, ok := ex.TokenInfo.Extra["client_id"].(string); ok {
+					attrs = append(attrs, "client_id", short(c))
+				}
+			}
+			log.Info("tool call", attrs...)
+			return res, err
+		}
+	}
+}
+
+// toolResult is "ok" or the error code of a tools/call outcome.
+func toolResult(res sdk.Result, err error) string {
+	if err != nil {
+		return "error"
+	}
+	r, ok := res.(*sdk.CallToolResult)
+	if !ok || r == nil || !r.IsError {
+		return "ok"
+	}
+	for _, c := range r.Content {
+		if t, ok := c.(*sdk.TextContent); ok {
+			var e struct {
+				Error struct {
+					Code string `json:"code"`
+				} `json:"error"`
+			}
+			if json.Unmarshal([]byte(t.Text), &e) == nil && e.Error.Code != "" {
+				return short(e.Error.Code)
+			}
+		}
+	}
+	return "error"
 }

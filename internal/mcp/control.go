@@ -77,7 +77,7 @@ type controlTool struct {
 	sem          chan struct{} // at most ControlConcurrency jobs at once
 }
 
-const controlDescription = "Start, stop or redeploy one or more installed TrueNAS apps (names: 1 to 25 exact app names; name with one app also works). " +
+const controlDescription = "Start, stop or redeploy one or more installed TrueNAS apps (names: 1 to 25 exact app names; name with one app also works). Put every app the user named into ONE call (names), not one call per app: they run at the same time. " +
 	"action is start (from STOPPED or CRASHED), stop (from RUNNING, DEPLOYING or CRASHED) or redeploy (any state but STOPPING), the same for every app of the call. " +
 	"To restart an app, use redeploy: it recreates the app's containers, which is what restarting means for a TrueNAS app (one action, one confirmation; no need to stop then start). " +
 	"Always call it first without confirm to get a preview (each app's current state and the action) for the whole set, and show it to the user. " +

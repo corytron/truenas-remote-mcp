@@ -33,7 +33,7 @@ type Updater interface {
 const (
 	DefaultUpdateTimeout = 15 * time.Minute
 	DefaultResponseWait  = 80 * time.Second // under Cloudflare's 100 s origin timeout
-	DefaultJobPoll       = 3 * time.Second
+	DefaultJobPoll       = 5 * time.Second  // fallback only: completion is pushed (D34)
 )
 
 // More error codes (design §5).
@@ -100,7 +100,7 @@ type updater struct {
 	sem          chan struct{} // at most UpdateConcurrency updates at once
 }
 
-const updateDescription = "Update one or more installed TrueNAS apps that have an update available (names: 1 to 25 exact app names; name with one app also works). " +
+const updateDescription = "Update one or more installed TrueNAS apps that have an update available (names: 1 to 25 exact app names; name with one app also works). Put every app the user named into ONE call (names), not one call per app: they run at the same time. " +
 	"Always call it first without confirm to get a preview (installed and target version, update kind, and for version updates the changelog) for the whole set, and show it to the user. " +
 	"Call it with confirm=true only when the user asked in this conversation to update those apps (or all out-of-date apps), " +
 	"or when a scheduled routine's instructions explicitly allow app updates. Never update on your own initiative. " +

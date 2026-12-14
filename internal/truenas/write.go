@@ -148,7 +148,9 @@ const missingPolls = 3
 // jobNotFound is the error text of a job that never appeared.
 const jobNotFound = "job not found"
 
-// WaitJob polls core.get_jobs for job id every poll until it finishes or ctx
+// WaitJob waits for job id to finish: a pushed final-state event from the
+// standing core.get_jobs subscription ends it at once (D34), and it polls
+// core.get_jobs every poll as the fallback, until it finishes or ctx
 // ends (then it returns the last state seen and ctx.Err()). A failed poll
 // (link down, reconnecting) is logged and retried: the job runs on in the
 // middleware. A job missing from missingPolls answers in a row is reported
@@ -165,18 +167,29 @@ func (c *Client) WaitJob(ctx context.Context, id int64, poll time.Duration) (Job
 func (c *Client) FindJob(ctx context.Context, method, name string, since time.Time, poll time.Duration) (Job, error) {
 	arg, _ := json.Marshal(name)
 	return c.pollJob(ctx, poll, []any{[]any{"method", "=", method}}, Job{State: "RUNNING"}, func(j Job) bool {
-		return len(j.Arguments) > 0 && string(j.Arguments[0]) == string(arg) &&
+		// The method is checked here too: pushed and cached jobs are not
+		// filtered by the poll's method filter.
+		return j.Method == method && len(j.Arguments) > 0 && string(j.Arguments[0]) == string(arg) &&
 			j.TimeStarted != nil && !j.TimeStarted.Before(since.Add(-time.Second))
 	})
 }
 
-// pollJob polls core.get_jobs(filters) for the newest job match accepts.
+// pollJob waits for the newest job match accepts: a pushed final job (the
+// waiter is registered before the first poll, and a final job that arrived
+// just before is seen too) or a poll of core.get_jobs(filters), every poll.
 func (c *Client) pollJob(ctx context.Context, poll time.Duration, filters []any, last Job, match func(Job) bool) (Job, error) {
+	pushed, unregister := c.jobs.register(match)
+	defer unregister()
 	t := time.NewTicker(poll)
 	defer t.Stop()
 	pctx := context.WithoutCancel(ctx)
 	missing := 0
 	for {
+		select {
+		case j := <-pushed:
+			return j, nil
+		default:
+		}
 		var jobs []Job
 		if err := c.call(pctx, "core.get_jobs", []any{filters}, &jobs); err != nil {
 			c.log.Warn("core.get_jobs failed while waiting for an app update", "err", err)
@@ -201,6 +214,8 @@ func (c *Client) pollJob(ctx context.Context, poll time.Duration, filters []any,
 			}
 		}
 		select {
+		case j := <-pushed:
+			return j, nil
 		case <-ctx.Done():
 			return last, ctx.Err()
 		case <-t.C:

@@ -38,7 +38,7 @@ const (
 	MaxLogLines     = 500
 	MaxLogLineChars = 2000
 	MaxLogBytes     = 64 << 10
-	LogQuiet        = 2 * time.Second
+	LogQuiet        = 500 * time.Millisecond
 	LogTotal        = 10 * time.Second
 	maxLogLineScan  = 16 << 10 // bytes of one line examined, whatever the NAS sends
 )
@@ -85,7 +85,7 @@ type GetAppLogsOut struct {
 	Apps  []AppLogs `json:"apps"`
 }
 
-const logsDescription = "Read the newest log lines of one or more installed TrueNAS apps (names: 1 to 10 apps, read in parallel; default 100 lines each, at most 500), to find out why an app is failing. " +
+const logsDescription = "Read the newest log lines of one or more installed TrueNAS apps (names: 1 to 10 apps, read in parallel; default 100 lines each, at most 500), to find out why an app is failing. Put every app the user named into ONE call (names), not one call per app: they run at the same time. " +
 	"Each app must be running, deploying or crashed; name it exactly as list_apps does. Each app is checked on its own: a failing app gets its own error in apps[] and the others are still read. " +
 	"If an app has several containers, pass container with exactly one app (error 'choose_container' lists them; container with several apps is 'invalid_input'). " +
 	"The server's own app is refused ('own_app'). Needs the app-logs permission the owner approved when connecting (error 'insufficient_scope' otherwise). " +
