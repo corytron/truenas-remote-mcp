@@ -244,7 +244,7 @@ Official MCP Go SDK (`modelcontextprotocol/go-sdk`, pinned v1.9.x), streamable H
     - The description tells the client to preview first and to act only on an app the user named in this conversation, or when a scheduled routine's instructions say so for that app.
   - `get_app_stats(name?)`, read only (`truenas:read`):
     - It subscribes to `app.stats:{"interval": 2}` (APPS_READ), takes the first `ADDED` event (within 6 s, else `nas_error`), then unsubscribes.
-    - Output `{reachable, count, apps[{name, cpu_percent, memory_bytes, net_rx_bytes_per_s, net_tx_bytes_per_s, blkio_read_bytes, blkio_write_bytes}]}`, sorted by name. The network rates sum `networks[]`. With `name`, it returns that app only, or `unknown_app`.
+    - Output `{reachable, count, apps[{name, cpu_percent, memory_bytes, net_rx_bytes_per_s, net_tx_bytes_per_s, blkio_read_bytes, blkio_write_bytes}]}`, sorted by name. `cpu_percent` is TrueNAS's figure, a share of all CPU threads together (100 = every thread busy), and the description says so (#104). The network rates sum `networks[]`. With `name`, it returns that app only, or `unknown_app`.
   - **Capacity forecast** in `get_pools`: each pool gains `forecast?` = `{samples, days, growth_bytes_per_day, days_to_80?, days_to_90?, days_to_full?}`.
     - It is computed from the daily capacity samples (§6) of the last 90 days by least-squares over (day, allocated_bytes), and is present only with at least 7 samples spanning at least 7 days.
     - A `days_to_*` field is present only when growth is positive and the threshold is still ahead. It is rounded down and capped at 3,650.

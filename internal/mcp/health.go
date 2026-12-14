@@ -643,6 +643,7 @@ func (t *tools) registerHealth(s *sdk.Server, ro func(string) *sdk.ToolAnnotatio
 		Annotations: ro("List apps")}, t.listApps)
 	sdk.AddTool(s, &sdk.Tool{Name: "get_app_stats", Title: "Get app stats",
 		Description: "One sample of each app's CPU percent, memory, network rates (bytes per second) and disk I/O, or of one app with name. Takes about two seconds. " +
+			"cpu_percent is a share of the whole NAS, all CPU threads together, as TrueNAS reports it (100 means every thread busy), so a busy app on a many-core NAS can show a small number. " +
 			"An unknown name is the error unknown_app. If reachable is false the NAS link is down and the list is empty. " + untrustedNote,
 		Annotations: ro("Get app stats")}, t.getAppStats)
 }
