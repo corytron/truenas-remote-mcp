@@ -211,13 +211,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	var control mcp.Controller
 	if cfg.AppControl { // D32: control_app and its scope exist only when enabled
 		control = tn
-		log.Warn("app control enabled: control_app may call app.start, app.stop and app.redeploy", "scope", oauth.ScopeAppsControl)
+		log.Warn("app control enabled: control_app may call app.start, app.stop and app.redeploy", "scope", oauth.ScopeAppsControl, "parallel", cfg.ControlConcurrency)
 	} else {
 		log.Info("app control disabled (set " + config.EnvAppControl + "=true to enable control_app)")
 	}
 	if cfg.AppUpdates { // D27: update_app and its scope exist only when enabled
 		updater = tn
-		log.Warn("app updates enabled: update_app may call app.upgrade and app.pull_images", "scope", oauth.ScopeAppsUpdate)
+		log.Warn("app updates enabled: update_app may call app.upgrade and app.pull_images", "scope", oauth.ScopeAppsUpdate, "parallel", cfg.UpdateConcurrency)
 	} else {
 		log.Info("app updates disabled (set " + config.EnvAppUpdates + "=true to enable update_app)")
 	}
@@ -229,7 +229,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		return fmt.Errorf("oauth: %w", err)
 	}
 	mcpH, err := mcp.Handler(mcp.Options{Source: tn, Journal: store, Capacity: store, Verify: as.Verify,
-		Resource: cfg.Resource(), Version: version, Log: log, Updater: updater, Logs: logs, Control: control, SelfApp: cfg.SelfApp})
+		Resource: cfg.Resource(), Version: version, Log: log, Updater: updater, Logs: logs, Control: control, SelfApp: cfg.SelfApp,
+		UpdateConcurrency: cfg.UpdateConcurrency, ControlConcurrency: cfg.ControlConcurrency})
 	if err != nil {
 		return fmt.Errorf("mcp: %w", err)
 	}

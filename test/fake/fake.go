@@ -149,7 +149,13 @@ type Server struct {
 	// dropWriteReply starts write jobs but never answers the request (a
 	// lost reply); hideJobs makes core.get_jobs return no jobs.
 	dropWriteReply, hideJobs bool
-	writes                   []Call
+	// jobDur keeps write jobs RUNNING for that long before they end as
+	// jobState says; jobEnd is when each such job ends; maxInFlight is the
+	// most jobs that were running at once.
+	jobDur      time.Duration
+	jobEnd      map[int64]time.Time
+	maxInFlight int
+	writes      []Call
 
 	logs     map[string][]string // container id -> lines (logs.go)
 	logSubs  map[string]*logSub
@@ -177,6 +183,7 @@ func New(opts Options) *Server {
 		alerts: map[string]map[string]any{},
 		apps:   map[string]map[string]any{},
 		jobs:   map[int64]map[string]any{},
+		jobEnd: map[int64]time.Time{},
 		cert:   selfSigned(),
 	}
 	s.SetRoles(opts.Roles...)
@@ -472,6 +479,27 @@ func (s *Server) SetJobOutcome(state, errMsg string) {
 	s.mu.Unlock()
 }
 
+// SetJobDuration makes the next write jobs take d to end (as SetJobOutcome
+// says, SUCCESS by default), so tests can run jobs side by side.
+func (s *Server) SetJobDuration(d time.Duration) { s.mu.Lock(); s.jobDur = d; s.mu.Unlock() }
+
+// MaxJobsInFlight is the most write jobs that were running at the same time
+// (only counted for jobs with a duration).
+func (s *Server) MaxJobsInFlight() int { s.mu.Lock(); defer s.mu.Unlock(); return s.maxInFlight }
+
+// JobsInFlight is how many write jobs with a duration are running now.
+func (s *Server) JobsInFlight() int { s.mu.Lock(); defer s.mu.Unlock(); return s.inFlightLocked() }
+
+func (s *Server) inFlightLocked() int {
+	n, now := 0, time.Now()
+	for _, end := range s.jobEnd {
+		if now.Before(end) {
+			n++
+		}
+	}
+	return n
+}
+
 // SetDropWriteReply makes write calls start their job but never answer.
 func (s *Server) SetDropWriteReply(v bool) { s.mu.Lock(); s.dropWriteReply = v; s.mu.Unlock() }
 
@@ -521,6 +549,14 @@ func (s *Server) startJobLocked(method string, params []json.RawMessage) int64 {
 		}
 	case "FAILED":
 		job["state"], job["error"] = "FAILED", s.jobErr
+	}
+	if s.jobDur > 0 && job["state"] != "RUNNING" {
+		job["_final"], job["_error"] = job["state"], job["error"]
+		job["state"], job["error"] = "RUNNING", nil
+		s.jobEnd[id] = time.Now().Add(s.jobDur)
+		if n := s.inFlightLocked(); n > s.maxInFlight {
+			s.maxInFlight = n
+		}
 	}
 	s.jobs[id] = job
 	return id
@@ -745,7 +781,15 @@ func (s *Server) dispatch(c *conn, method string, params []json.RawMessage) (any
 			if s.hideJobs {
 				continue
 			}
-			out = append(out, cloneMap(j))
+			c := cloneMap(j)
+			if fin, ok := c["_final"]; ok {
+				if now := time.Now(); !now.Before(s.jobEnd[id]) {
+					c["state"], c["error"] = fin, c["_error"]
+				}
+				delete(c, "_final")
+				delete(c, "_error")
+			}
+			out = append(out, c)
 		}
 		return out, nil
 	default: // app.query

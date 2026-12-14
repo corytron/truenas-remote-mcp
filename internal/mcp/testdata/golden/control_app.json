@@ -1,6 +1,5 @@
 {
   "action": "stop",
-  "confirmed": true,
   "from_state": "RUNNING",
   "name": "jellyfin",
   "state": "SUCCESS"

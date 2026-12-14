@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"sync"
 	"time"
 
 	"github.com/corytron/truenas-remote-mcp/internal/oauth"
@@ -53,10 +52,14 @@ type Options struct {
 	LogQuiet, LogTotal time.Duration
 	// Control turns on control_app (D32); nil means the tool is not listed.
 	// ControlTimeout bounds the wait for its job (default 10 min); the
-	// response wait and job poll are shared with Updater's. It shares one
-	// write lock with update_app and refuses SelfApp.
+	// response wait and job poll are shared with Updater's. It shares
+	// per-app locks with update_app and refuses SelfApp.
 	Control        Controller
 	ControlTimeout time.Duration
+	// UpdateConcurrency and ControlConcurrency cap the apps updated, and the
+	// apps started, stopped or redeployed, at once (D33; defaults 3 and 8).
+	// Apps share per-app locks across both tools.
+	UpdateConcurrency, ControlConcurrency int
 	// Now is the clock for certificate days_left (default time.Now).
 	Now func() time.Time
 }
@@ -175,9 +178,9 @@ func NewServer(o Options) *sdk.Server {
 		Annotations: ro("Get changes"),
 	}, t.getChanges)
 	t.registerHealth(s, ro)
-	var writeLock sync.Mutex // update_app and control_app: one write at a time
+	locks := newAppLocks() // update_app and control_app: one job per app
 	if o.Updater != nil {
-		u := &updater{busy: &writeLock, u: o.Updater, src: o.Source, log: o.Log, timeout: o.UpdateTimeout, responseWait: o.ResponseWait, poll: o.JobPoll}
+		u := &updater{locks: locks, sem: make(chan struct{}, concurrency(o.UpdateConcurrency, DefaultUpdateConcurrency)), u: o.Updater, src: o.Source, log: o.Log, timeout: o.UpdateTimeout, responseWait: o.ResponseWait, poll: o.JobPoll}
 		if u.timeout <= 0 {
 			u.timeout = DefaultUpdateTimeout
 		}
@@ -190,7 +193,7 @@ func NewServer(o Options) *sdk.Server {
 		u.register(s)
 	}
 	if o.Control != nil {
-		c := &controlTool{c: o.Control, log: o.Log, selfApp: o.SelfApp, busy: &writeLock,
+		c := &controlTool{c: o.Control, log: o.Log, selfApp: o.SelfApp, locks: locks, sem: make(chan struct{}, concurrency(o.ControlConcurrency, DefaultControlConcurrency)),
 			timeout: o.ControlTimeout, responseWait: o.ResponseWait, poll: o.JobPoll}
 		if c.timeout <= 0 {
 			c.timeout = DefaultControlTimeout
@@ -214,6 +217,14 @@ func NewServer(o Options) *sdk.Server {
 		l.register(s)
 	}
 	return s
+}
+
+// concurrency is n within 1..MaxConcurrency, or def when unset.
+func concurrency(n, def int) int {
+	if n <= 0 {
+		return def
+	}
+	return min(n, MaxConcurrency)
 }
 
 // serverIcons are the connector icon, same-origin with the MCP URL as the

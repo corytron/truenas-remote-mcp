@@ -40,6 +40,9 @@ services:
       # "true" turns on control_app: start, stop, redeploy (needs APPS_WRITE; D32). Off by default.
       TRUENAS_MCP_ENABLE_APP_CONTROL: ${TRUENAS_MCP_ENABLE_APP_CONTROL:-false}
       TRUENAS_MCP_SELF_APP: ${TRUENAS_MCP_SELF_APP:-}
+      # How many apps update at once, and how many start/stop/redeploy at once (1-16; D33).
+      TRUENAS_MCP_UPDATE_CONCURRENCY: ${TRUENAS_MCP_UPDATE_CONCURRENCY:-3}
+      TRUENAS_MCP_CONTROL_CONCURRENCY: ${TRUENAS_MCP_CONTROL_CONCURRENCY:-8}
     volumes:
       - ${TRUENAS_MCP_DATA_PATH}:/data
     networks: [mcp]

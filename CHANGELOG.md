@@ -12,6 +12,7 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 ### Changed
 - `get_app_logs` can read up to 10 apps in one call (`names`; `name` still works), all at the same time. A failing app gets its own `error` and the others are still read; `container` is for one app only; the 64 KiB cap is split evenly between the apps. The answer is now `{count, apps[...]}` (#113).
 - `get_system_status`, `get_pools`, `get_disks` and the 15-minute health read now ask TrueNAS for their parts at the same time, so they answer sooner and one slow read no longer holds up the others. Their answers are unchanged (#113).
+- `update_app` and `control_app` now take a list of apps (`names`, up to 25; `name` still works) and run different apps at the same time, with one preview and one confirmation for the set. Each app has its own result and its own error, an app already being updated or controlled is `busy` for that app only, and apps still going when the call answers show `RUNNING` or `QUEUED` and finish in the background. New settings `TRUENAS_MCP_UPDATE_CONCURRENCY` (default 3) and `TRUENAS_MCP_CONTROL_CONCURRENCY` (default 8) cap how many run at once (#112).
 
 ### Fixed
 - `get_app_logs` now gives each line its time. TrueNAS sends times as `2026-12-14 06:36:13.200043+00:00`, which the server did not read, so every time was dropped (#110).

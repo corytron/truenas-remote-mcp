@@ -63,6 +63,29 @@ func toolErrCode(t *testing.T, res *sdk.CallToolResult) string {
 	return e.Error.Code
 }
 
+// firstOf is the first result of a batch output.
+func firstOf(t *testing.T, res *sdk.CallToolResult) map[string]any {
+	t.Helper()
+	rs, _ := structured(t, res)["results"].([]any)
+	if len(rs) == 0 {
+		t.Fatalf("no results: %v", res.StructuredContent)
+	}
+	return rs[0].(map[string]any)
+}
+
+// itemErr is the error code of a call: the whole call's, or the first result's.
+func itemErr(t *testing.T, res *sdk.CallToolResult) string {
+	t.Helper()
+	if res.IsError {
+		return toolErrCode(t, res)
+	}
+	e, _ := firstOf(t, res)["error"].(string)
+	if e == "" {
+		t.Fatalf("no error: %v", res.StructuredContent)
+	}
+	return e
+}
+
 func TestUpdateAppListedOnlyWhenEnabled(t *testing.T) {
 	names := func(cs *sdk.ClientSession) map[string]*sdk.Tool {
 		res, err := cs.ListTools(context.Background(), nil)
@@ -110,9 +133,9 @@ func TestUpdateAppRefusesUnknownOrCurrent(t *testing.T) {
 	cs := r.session(t)
 	for name, want := range map[string]string{
 		"nope": CodeUnknownApp, "Nextcloud": CodeUnknownApp, "nextcloud ": CodeUnknownApp, "searx.*": CodeUnknownApp,
-		"../nextcloud": CodeUnknownApp, "": CodeUnknownApp, "plex": CodeNoUpdate,
+		"../nextcloud": CodeUnknownApp, "": CodeInvalidInput, "plex": CodeNoUpdate,
 	} {
-		if c := toolErrCode(t, call(t, cs, "update_app", map[string]any{"name": name, "confirm": true})); c != want {
+		if c := itemErr(t, call(t, cs, "update_app", map[string]any{"name": name, "confirm": true})); c != want {
 			t.Errorf("%q: code %s, want %s", name, c, want)
 		}
 	}
@@ -124,16 +147,20 @@ func TestUpdateAppRefusesUnknownOrCurrent(t *testing.T) {
 func TestUpdateAppPreviewThenConfirm(t *testing.T) {
 	r, s := updateRig(t, nil)
 	cs := r.session(t)
-	p := structured(t, call(t, cs, "update_app", map[string]any{"name": "nextcloud"}))
+	top := structured(t, call(t, cs, "update_app", map[string]any{"name": "nextcloud"}))
+	p, _ := top["results"].([]any)[0].(map[string]any)
+	if top["confirmed"] != false || top["count"] != float64(1) {
+		t.Fatalf("top: %v", top)
+	}
 	sum, _ := p["summary"].(map[string]any)
-	if p["from"] != "1.0.0" || p["to"] != "1.1.0" || p["kind"] != "version" || p["confirmed"] != false || p["state"] != nil ||
+	if p["from"] != "1.0.0" || p["to"] != "1.1.0" || p["kind"] != "version" || p["state"] != nil ||
 		sum == nil || !strings.Contains(sum["changelog"].(string), "Fixes") {
 		t.Fatalf("preview: %v", p)
 	}
 	if len(s.Writes()) != 0 {
 		t.Fatal("preview wrote")
 	}
-	out := structured(t, call(t, cs, "update_app", map[string]any{"name": "nextcloud", "confirm": true}))
+	out := firstOf(t, call(t, cs, "update_app", map[string]any{"name": "nextcloud", "confirm": true}))
 	if out["state"] != StateSuccess || out["to"] != "1.1.0" {
 		t.Fatalf("confirm: %v", out)
 	}
@@ -142,7 +169,7 @@ func TestUpdateAppPreviewThenConfirm(t *testing.T) {
 		t.Fatalf("writes: %+v", w)
 	}
 	// The update is applied: the app no longer has one.
-	if c := toolErrCode(t, call(t, cs, "update_app", map[string]any{"name": "nextcloud"})); c != CodeNoUpdate {
+	if c := itemErr(t, call(t, cs, "update_app", map[string]any{"name": "nextcloud"})); c != CodeNoUpdate {
 		t.Fatalf("after update: %s", c)
 	}
 }
@@ -150,11 +177,11 @@ func TestUpdateAppPreviewThenConfirm(t *testing.T) {
 func TestUpdateAppImage(t *testing.T) {
 	r, s := updateRig(t, nil)
 	cs := r.session(t)
-	p := structured(t, call(t, cs, "update_app", map[string]any{"name": "immich"}))
+	p := firstOf(t, call(t, cs, "update_app", map[string]any{"name": "immich"}))
 	if p["kind"] != "image" || p["from"] != "2.0.0" || p["to"] != "2.0.0" || p["summary"] != nil {
 		t.Fatalf("preview: %v", p)
 	}
-	out := structured(t, call(t, cs, "update_app", map[string]any{"name": "immich", "confirm": true}))
+	out := firstOf(t, call(t, cs, "update_app", map[string]any{"name": "immich", "confirm": true}))
 	w := s.Writes()
 	if out["state"] != StateSuccess || len(w) != 1 || w[0].Method != "app.pull_images" || string(w[0].Params[1]) != `{"redeploy":true}` {
 		t.Fatalf("out %v writes %+v", out, w)
@@ -164,7 +191,7 @@ func TestUpdateAppImage(t *testing.T) {
 func TestUpdateAppJobFailed(t *testing.T) {
 	r, s := updateRig(t, nil)
 	s.SetJobOutcome("FAILED", "image pull failed")
-	out := structured(t, call(t, r.session(t), "update_app", map[string]any{"name": "nextcloud", "confirm": true}))
+	out := firstOf(t, call(t, r.session(t), "update_app", map[string]any{"name": "nextcloud", "confirm": true}))
 	if out["state"] != StateFailed || out["error"] != "image pull failed" {
 		t.Fatalf("out: %v", out)
 	}
@@ -173,7 +200,7 @@ func TestUpdateAppJobFailed(t *testing.T) {
 func TestUpdateAppTimeout(t *testing.T) {
 	r, s := updateRig(t, func(o *Options) { o.UpdateTimeout = 100 * time.Millisecond })
 	s.SetJobOutcome("RUNNING", "")
-	out := structured(t, call(t, r.session(t), "update_app", map[string]any{"name": "nextcloud", "confirm": true}))
+	out := firstOf(t, call(t, r.session(t), "update_app", map[string]any{"name": "nextcloud", "confirm": true}))
 	if out["state"] != StateTimeout {
 		t.Fatalf("out: %v", out)
 	}
@@ -183,20 +210,21 @@ func TestUpdateAppBusy(t *testing.T) {
 	r, s := updateRig(t, func(o *Options) { o.UpdateTimeout, o.ResponseWait = 400*time.Millisecond, 50*time.Millisecond })
 	s.SetJobOutcome("RUNNING", "")
 	cs := r.session(t)
-	out := structured(t, call(t, cs, "update_app", map[string]any{"name": "nextcloud", "confirm": true}))
+	out := firstOf(t, call(t, cs, "update_app", map[string]any{"name": "nextcloud", "confirm": true}))
 	if out["state"] != StateRunning {
 		t.Fatalf("first: %v", out)
 	}
-	// The job still runs on the NAS: a second update is refused.
-	if c := toolErrCode(t, call(t, cs, "update_app", map[string]any{"name": "immich", "confirm": true})); c != CodeBusy {
+	// The job still runs on the NAS: a second update of that app is refused,
+	// another app is not.
+	if c := itemErr(t, call(t, cs, "update_app", map[string]any{"name": "nextcloud", "confirm": true})); c != CodeBusy {
 		t.Fatalf("second: %s", c)
 	}
 	// A preview is still allowed while busy.
-	structured(t, call(t, cs, "update_app", map[string]any{"name": "immich"}))
+	firstOf(t, call(t, cs, "update_app", map[string]any{"name": "immich"}))
 	// Once the first wait ends, updates are possible again.
 	time.Sleep(600 * time.Millisecond)
 	s.SetJobOutcome("SUCCESS", "")
-	if out := structured(t, call(t, cs, "update_app", map[string]any{"name": "immich", "confirm": true})); out["state"] != StateSuccess {
+	if out := firstOf(t, call(t, cs, "update_app", map[string]any{"name": "nextcloud", "confirm": true})); out["state"] != StateSuccess {
 		t.Fatalf("after: %v", out)
 	}
 }
@@ -204,21 +232,21 @@ func TestUpdateAppBusy(t *testing.T) {
 // A lost reply to the start (the job may be running): the lock is kept, the
 // call answers RUNNING by its deadline, and the job is found by method and app.
 func TestUpdateAppLostStartReply(t *testing.T) {
-	r, s := updateRig(t, func(o *Options) { o.ResponseWait = 300 * time.Millisecond })
+	r, s := controlRig(t, "", func(o *Options) { o.ResponseWait = 300 * time.Millisecond })
 	s.SetDropWriteReply(true) // the client's 2 s request timeout fires
 	cs := r.session(t)
-	out := structured(t, call(t, cs, "update_app", map[string]any{"name": "nextcloud", "confirm": true}))
+	out := firstOf(t, call(t, cs, "update_app", map[string]any{"name": "nextcloud", "confirm": true}))
 	if out["state"] != StateRunning {
 		t.Fatalf("first: %v", out)
 	}
-	if c := toolErrCode(t, call(t, cs, "update_app", map[string]any{"name": "immich", "confirm": true})); c != CodeBusy {
+	if c := itemErr(t, call(t, cs, "control_app", map[string]any{"name": "nextcloud", "action": "redeploy", "confirm": true})); c != CodeBusy {
 		t.Fatalf("lock released after a lost reply: %s", c)
 	}
 	// FindJob resolves it (the fake applied the update), then the lock is free.
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		res := call(t, cs, "update_app", map[string]any{"name": "nextcloud"})
-		if res.IsError && toolErrCode(t, res) == CodeNoUpdate {
+		if firstOf(t, res)["error"] == CodeNoUpdate {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -228,9 +256,9 @@ func TestUpdateAppLostStartReply(t *testing.T) {
 	}
 	s.SetDropWriteReply(false)
 	for time.Now().Before(deadline) {
-		res := call(t, cs, "update_app", map[string]any{"name": "immich", "confirm": true})
-		if !res.IsError {
-			if out := structured(t, res); out["state"] != StateSuccess {
+		res := call(t, cs, "control_app", map[string]any{"name": "nextcloud", "action": "redeploy", "confirm": true})
+		if out := firstOf(t, res); out["error"] != CodeBusy {
+			if out["state"] != StateSuccess {
 				t.Fatalf("after: %v", out)
 			}
 			return
@@ -243,7 +271,7 @@ func TestUpdateAppLostStartReply(t *testing.T) {
 func TestUpdateAppJobNotFound(t *testing.T) {
 	r, s := updateRig(t, nil)
 	s.SetHideJobs(true)
-	out := structured(t, call(t, r.session(t), "update_app", map[string]any{"name": "nextcloud", "confirm": true}))
+	out := firstOf(t, call(t, r.session(t), "update_app", map[string]any{"name": "nextcloud", "confirm": true}))
 	if out["state"] != StateFailed || out["error"] != "job not found" {
 		t.Fatalf("out: %v", out)
 	}
@@ -252,7 +280,7 @@ func TestUpdateAppJobNotFound(t *testing.T) {
 func TestUpdateAppRefusedByNAS(t *testing.T) {
 	r, s := updateRig(t, nil)
 	s.SetRoles(fake.RoleAlertListRead, fake.RoleAppsRead) // no APPS_WRITE
-	out := structured(t, call(t, r.session(t), "update_app", map[string]any{"name": "immich", "confirm": true}))
+	out := firstOf(t, call(t, r.session(t), "update_app", map[string]any{"name": "immich", "confirm": true}))
 	if out["state"] != StateFailed || out["error"] != "TrueNAS refused to start the update" {
 		t.Fatalf("out: %v", out)
 	}
@@ -264,7 +292,7 @@ func TestUpdateAppDeadlineFromStart(t *testing.T) {
 	s.SetJobOutcome("RUNNING", "")
 	s.SetLatency(120 * time.Millisecond) // app.query + summary + start each take 120 ms
 	start := time.Now()
-	out := structured(t, call(t, r.session(t), "update_app", map[string]any{"name": "nextcloud", "confirm": true}))
+	out := firstOf(t, call(t, r.session(t), "update_app", map[string]any{"name": "nextcloud", "confirm": true}))
 	if el := time.Since(start); out["state"] != StateRunning || el > 450*time.Millisecond {
 		t.Fatalf("state %v after %v", out["state"], el)
 	}
