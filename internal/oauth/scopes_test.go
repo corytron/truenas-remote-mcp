@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -61,11 +62,36 @@ func TestAppUpdateScope(t *testing.T) {
 		t.Fatalf("verify while on: %v", ti.Scopes)
 	}
 
-	// An older read-only grant cannot widen itself on refresh; an empty scope keeps it.
-	_, page = e.consent(e.authParams(map[string]string{"scope": ScopeRead}))
-	if strings.Contains(page, "allow_app_updates") {
-		t.Fatal("update line shown for a read-only request")
+	// claude.ai asks only for the 401 challenge's scope (#65): the checkbox is
+	// still offered, unticked, and ticking it grants the write scope.
+	claude := map[string]string{"scope": ScopeRead + " " + ScopeOffline}
+	f, page = e.consent(e.authParams(claude))
+	if !strings.Contains(page, `<input type="checkbox" name="allow_app_updates" value="1">`) || strings.Contains(page, "checked") {
+		t.Fatalf("read-only request lacks the unticked update checkbox: %s", page)
 	}
+	code, tok = e.exchange(e.approve(f, "approve").Query().Get("code"), nil)
+	if code != 200 || strings.Contains(tok["scope"].(string), ScopeAppsUpdate) {
+		t.Fatalf("unticked read-only grant: %d %v", code, tok)
+	}
+	f, _ = e.consent(e.authParams(claude))
+	f.Set("allow_app_updates", "1")
+	code, tok = e.exchange(e.approve(f, "approve").Query().Get("code"), nil)
+	if code != 200 || !slices.Contains(strings.Fields(tok["scope"].(string)), ScopeAppsUpdate) ||
+		!slices.Contains(strings.Fields(tok["scope"].(string)), ScopeRead) {
+		t.Fatalf("ticked read-only grant: %d %v", code, tok)
+	}
+	// While off: no checkbox, and a forged tick grants nothing.
+	f, page = off.consent(off.authParams(claude))
+	if strings.Contains(page, "allow_app_updates") {
+		t.Fatal("update checkbox shown while off")
+	}
+	f.Set("allow_app_updates", "1")
+	if code, tok := off.exchange(off.approve(f, "approve").Query().Get("code"), nil); code != 200 ||
+		strings.Contains(tok["scope"].(string), ScopeAppsUpdate) {
+		t.Fatalf("forged tick while off: %d %v", code, tok)
+	}
+
+	// An older read-only grant cannot widen itself on refresh; an empty scope keeps it.
 	_, tok = e.exchange(e.getCode(map[string]string{"scope": ScopeRead}), nil)
 	rt := tok["refresh_token"].(string)
 	if c, out := e.token(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {rt}, "client_id": {e.clientID},

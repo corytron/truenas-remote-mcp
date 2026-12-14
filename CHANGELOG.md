@@ -9,6 +9,8 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ## Unreleased
 
+- Fixed: with app updates turned on, the approval page claude.ai opens now offers the "Update installed apps" checkbox. Before, claude.ai never got the option, so `update_app` always answered `insufficient_scope`. To pick it up, disconnect and reconnect the connector once, and tick the box (#65).
+
 ## 1.0 beta 3 (2026-12-13)
 
 Claude can now update your out-of-date apps when you turn it on, the sign-in and approval pages have a new look with a setup QR in the log, and updates from this version on are checked to keep your passkey and connections.

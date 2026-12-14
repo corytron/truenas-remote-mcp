@@ -390,6 +390,16 @@ func TestUpgrade(t *testing.T) {
 	}
 	e.stop()
 
+	// What the released image left: a release from D28 on stamps its files,
+	// and the new build re-stamps only when it migrates (datafmt.Open).
+	wantApp := map[string]string{}
+	for _, f := range []string{"oauth.db", "changes.db"} {
+		wantApp[f] = "upgrade-test"
+		if meta, ok, err := datafmt.Read(filepath.Join(e.dir, "data", f)); err == nil && ok && meta.Format == datafmt.Current {
+			wantApp[f] = meta.App
+		}
+	}
+
 	// 2. This tree's build on the same /data.
 	e.start(oldImage, newBin)
 	if !strings.Contains(e.logs(), `"msg":"data format"`) {
@@ -408,7 +418,7 @@ func TestUpgrade(t *testing.T) {
 	e.stop()
 	for _, f := range []string{"oauth.db", "changes.db"} {
 		meta, ok, err := datafmt.Read(filepath.Join(e.dir, "data", f))
-		if err != nil || !ok || meta.Format != datafmt.Current || meta.App != "upgrade-test" {
+		if err != nil || !ok || meta.Format != datafmt.Current || meta.App != wantApp[f] {
 			t.Errorf("%s stamp: %+v %v %v", f, meta, ok, err)
 		}
 	}
