@@ -235,7 +235,7 @@ Official MCP Go SDK (`modelcontextprotocol/go-sdk`, pinned v1.9.x), streamable H
   | `pool` | pool name | `scrub` | `"<end RFC 3339> errors=<n>"` of the last finished scrub (`scan.function` SCRUB, `scan.state` FINISHED), else absent | `pool.query` |
   | `pool` | pool name | `capacity` | `normal` (below 80%), `high` (80% or more), `critical` (90% or more) of allocated / size | `pool.query` |
   | `snapshot_task` | dataset + `#` + id | `state` | `error` when the task state is `ERROR`, else `ok` | `pool.snapshottask.query` |
-  | `system` | `truenas` | `update` | the available version, else `none` | `update.status` |
+  | `system` | `truenas` | `update` | the available version, `unknown` when `update.status` reports `ERROR` (TrueNAS could not check), else `none` | `update.status` |
   | `system` | `truenas` | `reboot` | `required` when there is a reboot reason, else `no` | `system.reboot.info` |
   | `certificate` | certificate name | `expiry` | `ok`, `expiring` (30 days or fewer left), `expired`, or `unknown` (unreadable date) | `certificate.query` |
   | `app` | app name | `state` | `state` as TrueNAS gives it (`RUNNING`, `STOPPED`, `CRASHED`, `DEPLOYING`, …) | `app.query` |

@@ -132,7 +132,10 @@ func (in *Input) addFacts(at time.Time, apps []truenas.App, appsOK bool, h *Heal
 	if h.SystemOK {
 		in.FactSources = append(in.FactSources, FactSystem)
 		v := "none"
-		if h.Update.Status != nil && h.Update.Status.NewVersion != nil && h.Update.Status.NewVersion.Version != "" {
+		switch {
+		case h.Update.Code == "ERROR":
+			v = "unknown" // TrueNAS could not check: not "no update" (D31)
+		case h.Update.Status != nil && h.Update.Status.NewVersion != nil && h.Update.Status.NewVersion.Version != "":
 			v = h.Update.Status.NewVersion.Version
 		}
 		add(FactSystem, "truenas", "update", v)

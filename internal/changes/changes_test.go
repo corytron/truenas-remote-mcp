@@ -682,6 +682,13 @@ func TestBuildInputFacts(t *testing.T) {
 	if len(in.FactSources) != 5 {
 		t.Fatalf("sources %v", in.FactSources)
 	}
+	// TrueNAS could not check for updates: unknown, not "none".
+	h.Update.Code = "ERROR"
+	for _, f := range BuildInput(now, false, nil, st, nil, false, h).Facts {
+		if f.Fact == "update" && f.Value != "unknown" {
+			t.Fatalf("update with ERROR = %q", f.Value)
+		}
+	}
 	// Failed sources are not named; nil health names only app.
 	in = BuildInput(now, false, nil, st, nil, false, &HealthReads{PoolsOK: true})
 	if !reflect.DeepEqual(in.FactSources, []string{"pool"}) {
