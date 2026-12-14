@@ -9,6 +9,7 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ## Unreleased
 
+- Fixed: with app updates turned on, the approval page claude.ai opens now offers the "Update installed apps" checkbox. Before, claude.ai never got the option, so `update_app` always answered `insufficient_scope`. To pick it up, disconnect and reconnect the connector once, and tick the box (#65).
 ### Added
 - Claude can now check the health of your NAS: pools (capacity, device errors, last scrub), disks (model, size, temperature), snapshot tasks, system status (version, update available, reboot needed, certificate expiry) and installed apps (`get_pools`, `get_disks`, `get_snapshot_tasks`, `get_system_status`, `list_apps`). They are read-only and need seven optional read roles on the service account's privilege (Part 1 of the install guide); without a role only the tool that needs it says which one to add (#63).
 

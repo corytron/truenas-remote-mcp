@@ -468,6 +468,10 @@ func (s *Server) errorPage(w http.ResponseWriter, e *oauthError) {
 
 type consentScope struct{ Name, Text string }
 
+// offersAppUpdates reports whether app updates are enabled (the scope is
+// configured only then, D27).
+func (s *Server) offersAppUpdates() bool { return slices.Contains(s.cfg.Scopes, ScopeAppsUpdate) }
+
 // consentScopes splits the requested scopes into the listed ones and the
 // app-updates scope, which is an opt-in checkbox, unticked by default (D27).
 func consentScopes(scopes []string) (listed []consentScope, appUpdates *consentScope) {
@@ -507,6 +511,11 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		"resource": req.Resource, "state": req.State, "scope": strings.Join(req.Scopes, " "),
 	}
 	listed, appUpdates := consentScopes(req.Scopes)
+	if appUpdates == nil && s.offersAppUpdates() {
+		// claude.ai asks only for the scope in the 401 challenge
+		// (truenas:read), so the opt-in is offered whatever was requested (#65).
+		appUpdates = &consentScope{ScopeAppsUpdate, scopeText[ScopeAppsUpdate]}
+	}
 	pageHeaders(w)
 	_ = s.cfg.Site.Render(w, "consent", map[string]any{
 		"Origin": client.Origin, "Scopes": listed, "AppUpdates": appUpdates, "Fields": fields,
@@ -548,9 +557,11 @@ func (s *Server) handleConsent(w http.ResponseWriter, r *http.Request) {
 		redirectError(w, r, req, s.cfg.Issuer, oerr("access_denied", "the owner denied the request"))
 		return
 	}
-	// truenas:apps:update is granted only when its checkbox was ticked (D27).
-	if r.PostForm.Get("allow_app_updates") != "1" {
-		req.Scopes = slices.DeleteFunc(req.Scopes, func(sc string) bool { return sc == ScopeAppsUpdate })
+	// truenas:apps:update is granted only when its checkbox was ticked (D27),
+	// whether or not the client asked for it (#65).
+	req.Scopes = slices.DeleteFunc(req.Scopes, func(sc string) bool { return sc == ScopeAppsUpdate })
+	if r.PostForm.Get("allow_app_updates") == "1" && s.offersAppUpdates() {
+		req.Scopes = append(req.Scopes, ScopeAppsUpdate)
 	}
 	if _, dup := s.seen.LoadOrStore(client.ID, struct{}{}); !dup {
 		// Lets the owner record the client_id (design §3.2, D26).
