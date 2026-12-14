@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,6 +41,8 @@ const (
 	EnvAppUpdates     = "TRUENAS_MCP_ENABLE_APP_UPDATES"   // "true" turns on update_app (design §5, D27); default off
 	EnvAppControl     = "TRUENAS_MCP_ENABLE_APP_CONTROL"   // "true" turns on control_app (design §5, D32); default off
 	EnvAppLogs        = "TRUENAS_MCP_ENABLE_APP_LOGS"      // "true" turns on get_app_logs (design §5, D32); default off
+	EnvUpdateConc     = "TRUENAS_MCP_UPDATE_CONCURRENCY"   // 1-16, default 3: apps updated at once (design §7, D33)
+	EnvControlConc    = "TRUENAS_MCP_CONTROL_CONCURRENCY"  // 1-16, default 8: apps started, stopped or redeployed at once (D33)
 	EnvSelfApp        = "TRUENAS_MCP_SELF_APP"             // optional: this server's own app name; get_app_logs refuses it (D32)
 )
 
@@ -66,6 +69,9 @@ type Config struct {
 	AppLogs bool
 	// AppControl turns on control_app and the truenas:apps:control scope (D32).
 	AppControl bool
+	// UpdateConcurrency and ControlConcurrency cap the apps updated, and the
+	// apps started, stopped or redeployed, at once (D33).
+	UpdateConcurrency, ControlConcurrency int
 	// SelfApp is the server's own app name, refused by get_app_logs (D32).
 	SelfApp string
 
@@ -143,6 +149,13 @@ func Load(args []string, getenv func(string) string, readFile func(string) ([]by
 		return c, fmt.Errorf("config: %s must be true or false, got %q", EnvAppControl, v)
 	}
 	c.SelfApp = strings.TrimSpace(getenv(EnvSelfApp))
+	var cerr error
+	if c.UpdateConcurrency, cerr = concurrency(getenv, EnvUpdateConc, 3); cerr != nil {
+		return c, cerr
+	}
+	if c.ControlConcurrency, cerr = concurrency(getenv, EnvControlConc, 8); cerr != nil {
+		return c, cerr
+	}
 
 	var errs []error
 	req := func(name, v string) {
@@ -285,3 +298,16 @@ func IsLoopbackAddr(addr string) bool {
 }
 
 func splitHostPort(addr string) (string, string, error) { return net.SplitHostPort(addr) }
+
+// concurrency reads a 1-16 setting, def when unset.
+func concurrency(getenv func(string) string, name string, def int) (int, error) {
+	v := strings.TrimSpace(getenv(name))
+	if v == "" {
+		return def, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 || n > 16 {
+		return 0, fmt.Errorf("config: %s must be a number from 1 to 16, got %q", name, v)
+	}
+	return n, nil
+}

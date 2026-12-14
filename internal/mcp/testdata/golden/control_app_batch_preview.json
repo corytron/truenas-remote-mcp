@@ -1,0 +1,33 @@
+{
+  "confirmed": false,
+  "count": 5,
+  "results": [
+    {
+      "action": "stop",
+      "from_state": "RUNNING",
+      "name": "jellyfin"
+    },
+    {
+      "error": "own_app",
+      "message": "that is this server's own app; stopping or restarting it would cut this connector off",
+      "name": "mcp"
+    },
+    {
+      "action": "stop",
+      "error": "wrong_state",
+      "from_state": "STOPPED",
+      "message": "cannot stop an app that is STOPPED",
+      "name": "adguard"
+    },
+    {
+      "error": "unknown_app",
+      "message": "no installed app has exactly that name; use a name from list_apps",
+      "name": "nope"
+    },
+    {
+      "action": "stop",
+      "from_state": "RUNNING",
+      "name": "nextcloud"
+    }
+  ]
+}

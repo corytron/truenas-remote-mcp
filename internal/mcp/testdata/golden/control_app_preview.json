@@ -1,6 +1,11 @@
 {
-  "action": "stop",
   "confirmed": false,
-  "from_state": "RUNNING",
-  "name": "jellyfin"
+  "count": 1,
+  "results": [
+    {
+      "action": "stop",
+      "from_state": "RUNNING",
+      "name": "jellyfin"
+    }
+  ]
 }
