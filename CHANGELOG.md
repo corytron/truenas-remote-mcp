@@ -10,6 +10,7 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 ## Unreleased
 
 - Fixed: with app updates turned on, the approval page claude.ai opens now offers the "Update installed apps" checkbox. Before, claude.ai never got the option, so `update_app` always answered `insufficient_scope`. To pick it up, disconnect and reconnect the connector once, and tick the box (#65).
+- The server now tells MCP clients about its icon and serves the usual favicon files, so a client that shows connector icons can display our mark instead of a letter (#68).
 
 ## 1.0 beta 3 (2026-12-13)
 

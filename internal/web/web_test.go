@@ -16,6 +16,10 @@ func TestAssetHandler(t *testing.T) {
 		"/assets/icons.svg":     "image/svg+xml",
 		"/assets/logo-mark.svg": "image/svg+xml",
 		"/favicon.svg":          "image/svg+xml",
+		"/favicon.ico":          "image/x-icon",
+		"/apple-touch-icon.png": "image/png",
+		"/assets/icon-256.png":  "image/png",
+		"/assets/icon-512.png":  "image/png",
 	} {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest("GET", p+"?v="+assets[p].hash, nil))

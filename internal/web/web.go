@@ -52,18 +52,14 @@ var (
 )
 
 func init() {
-	types := map[string]string{".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
-	for _, n := range []string{"app.css", "icons.svg", "logo-mark.svg", "favicon.svg"} {
+	types := map[string]string{".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon"}
+	for _, n := range []string{"app.css", "icons.svg", "logo-mark.svg", "favicon.svg", "favicon.ico", "apple-touch-icon.png", "icon-256.png", "icon-512.png"} {
 		b, err := files.ReadFile("assets/" + n)
 		if err != nil {
 			panic(err)
 		}
 		sum := sha256.Sum256(b)
-		p := "/assets/" + n
-		if n == "favicon.svg" {
-			p = "/favicon.svg"
-		}
-		assets[p] = asset{body: b, ctype: types[path.Ext(n)], hash: hex.EncodeToString(sum[:4])}
+		assets[servedPath(n)] = asset{body: b, ctype: types[path.Ext(n)], hash: hex.EncodeToString(sum[:4])}
 	}
 	// The sprite is inlined in every page: <use href="#i-…"> then needs no
 	// CSP directive. It is our own embedded file, so it is trusted markup.
@@ -111,16 +107,28 @@ func init() {
 // AssetURL is the served URL of an embedded asset ("app.css",
 // "favicon.svg"), with its content hash as a cache-busting query.
 func AssetURL(name string) string {
-	p := "/assets/" + name
-	if name == "favicon.svg" {
-		p = "/favicon.svg"
-	}
+	p := servedPath(name)
 	a, ok := assets[p]
 	if !ok {
 		panic("web: unknown asset " + name)
 	}
 	return p + "?v=" + a.hash
 }
+
+// rootAssets are served at the site root, where browsers and favicon
+// fetchers look for them (#68); the rest live under /assets/.
+var rootAssets = map[string]bool{"favicon.svg": true, "favicon.ico": true, "apple-touch-icon.png": true}
+
+func servedPath(name string) string {
+	if rootAssets[name] {
+		return "/" + name
+	}
+	return "/assets/" + name
+}
+
+// IconURLs are the served paths of the connector icon at 256 and 512 px,
+// for the MCP server info (#68).
+var IconURLs = [...]string{"/assets/icon-256.png", "/assets/icon-512.png"}
 
 // view is what the layout executes against.
 type view struct {
@@ -172,8 +180,8 @@ func Assets() map[string][]byte {
 	return m
 }
 
-// AssetHandler serves /assets/app.css, /assets/icons.svg,
-// /assets/logo-mark.svg and /favicon.svg. The URLs carry a content hash, so
+// AssetHandler serves the embedded assets: /assets/* (stylesheet, sprite,
+// logo, icon PNGs), /favicon.svg, /favicon.ico and /apple-touch-icon.png. The URLs carry a content hash, so
 // responses are cacheable for a year.
 func AssetHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -207,7 +215,9 @@ func AssetHandler() http.Handler {
 }
 
 // AssetPaths are the paths AssetHandler serves, for registering on a mux.
-func AssetPaths() []string { return []string{"GET /assets/", "GET /favicon.svg"} }
+func AssetPaths() []string {
+	return []string{"GET /assets/", "GET /favicon.svg", "GET /favicon.ico", "GET /apple-touch-icon.png"}
+}
 
 // chip is one scope on the Connected apps page: a short label, with the raw
 // scope name as its title.
