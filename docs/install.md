@@ -101,7 +101,7 @@ First decide whether Claude may **update apps** (Part 8, `update_app`):
 - **No (read only):** the core roles are `ALERT_LIST_READ` and `APPS_READ`.
 - **Yes:** the core roles are `ALERT_LIST_READ` and `APPS_WRITE`, and in Part 3 you set `TRUENAS_MCP_ENABLE_APP_UPDATES` to `true`.
 
-Then decide whether Claude may also read **health** (pools, disks, snapshot tasks, system status). We recommend these seven read-only roles: `POOL_READ`, `DISK_READ`, `REPORTING_READ`, `SNAPSHOT_TASK_READ`, `SYSTEM_UPDATE_READ`, `SYSTEM_GENERAL_READ` and `CERTIFICATE_READ`. Each is optional: leave one out and only the tool that needs it (`get_pools`, `get_disks`, `get_snapshot_tasks` or `get_system_status`) answers "add the role to the service account's privilege". `list_apps` needs only `APPS_READ`.
+Then decide whether Claude may also read **health** (pools, disks, snapshot tasks, system status). We recommend these seven read-only roles: `POOL_READ`, `DISK_READ`, `REPORTING_READ`, `SNAPSHOT_TASK_READ`, `SYSTEM_UPDATE_READ`, `SYSTEM_GENERAL_READ` and `CERTIFICATE_READ`. Each is optional: leave one out and only the tool that needs it (`get_pools`, `get_disks`, `get_snapshot_tasks` or `get_system_status`) answers "add the role to the service account's privilege". `list_apps` and `get_app_stats` need only `APPS_READ`.
 
 > **Important:** `APPS_WRITE` also allows creating apps, which amounts to full control of the NAS, held by a key in an internet-facing container (see "What Claude can and cannot do" above, and D27). The server only calls the update methods, but choose it only if you accept that risk. You can switch later: edit the privilege's roles and the YAML flag.
 

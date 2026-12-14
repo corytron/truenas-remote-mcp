@@ -354,7 +354,7 @@ func TestToolList(t *testing.T) {
 			t.Errorf("%s has no output schema", tl.Name)
 		}
 	}
-	if strings.Join(names, ",") != "get_changes,get_disks,get_pools,get_snapshot_tasks,get_system_status,list_alerts,list_app_updates,list_apps" {
+	if strings.Join(names, ",") != "get_app_stats,get_changes,get_disks,get_pools,get_snapshot_tasks,get_system_status,list_alerts,list_app_updates,list_apps" {
 		t.Fatalf("tools = %v", names)
 	}
 	for _, tl := range res.Tools {

@@ -11,9 +11,12 @@ import (
 
 // Event sources the client may subscribe to. All are reads (design §4, D32);
 // Subscribe refuses any other name.
-const SourceAppLogs = "app.container_log_follow"
+const (
+	SourceAppLogs  = "app.container_log_follow"
+	SourceAppStats = "app.stats"
+)
 
-var readSources = map[string]bool{SourceAppLogs: true}
+var readSources = map[string]bool{SourceAppLogs: true, SourceAppStats: true}
 
 // ErrSourceRefused is returned for an event source that is not allowlisted.
 var ErrSourceRefused = errors.New("truenas: event source is not an allowlisted read")

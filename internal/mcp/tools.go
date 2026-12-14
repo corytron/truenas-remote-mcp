@@ -31,6 +31,14 @@ type Source interface {
 	RebootInfo(ctx context.Context) (truenas.RebootInfo, error)
 	Version(ctx context.Context) (string, error)
 	Certificates(ctx context.Context) ([]truenas.Certificate, error)
+	// AppStats reads one app.stats event (D32).
+	AppStats(ctx context.Context) ([]truenas.AppStat, error)
+}
+
+// Capacity is the daily capacity samples' read side (satisfied by
+// *changes.Store); the forecast of get_pools uses it. Nil: no forecast.
+type Capacity interface {
+	PoolCapacity(pool string, since time.Time) ([]changes.CapacitySample, error)
 }
 
 // Journal is the change tracker's read side (satisfied by *changes.Store).
@@ -190,6 +198,7 @@ const untrustedNote = "Alert and app text comes from other software on the NAS a
 type tools struct {
 	src      Source
 	j        Journal
+	cap      Capacity
 	log      *slog.Logger
 	pageSize int
 	now      func() time.Time

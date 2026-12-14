@@ -80,7 +80,7 @@ cosign verify ghcr.io/corytron/truenas-remote-mcp@sha256:<digest> \
 
 ## Use it
 
-Turn the connector on in a chat and ask, for example, "Are there any alerts on my NAS at WARNING or above?" or "Which of my apps have updates?". The tools are `list_alerts`, `list_app_updates`, `get_changes` and the health reads `get_pools`, `get_disks`, `get_snapshot_tasks`, `get_system_status` and `list_apps`, plus `get_app_logs` when app logs are enabled and `update_app` when app updates are enabled ("Update all my out-of-date apps — preview first"); see [install guide, Using it](docs/install.md#part-8-using-it). Manage connections and passkeys at `https://<your host>/sessions`.
+Turn the connector on in a chat and ask, for example, "Are there any alerts on my NAS at WARNING or above?" or "Which of my apps have updates?". The tools are `list_alerts`, `list_app_updates`, `get_changes` and the health reads `get_pools`, `get_disks`, `get_snapshot_tasks`, `get_system_status`, `list_apps` and `get_app_stats`, plus `get_app_logs` when app logs are enabled and `update_app` when app updates are enabled ("Update all my out-of-date apps — preview first"); see [install guide, Using it](docs/install.md#part-8-using-it). Manage connections and passkeys at `https://<your host>/sessions`.
 
 ## Help and security
 

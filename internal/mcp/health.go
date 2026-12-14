@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/corytron/truenas-remote-mcp/internal/changes"
 	"github.com/corytron/truenas-remote-mcp/internal/truenas"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -31,6 +32,7 @@ var methodRole = map[string]string{
 	"system.version":          "",
 	"certificate.query":       "CERTIFICATE_READ",
 	"app.query":               "APPS_READ",
+	"app.stats":               "APPS_READ",
 }
 
 // healthErr maps a failed read to a tool error: missing_role when TrueNAS
@@ -97,6 +99,87 @@ type Pool struct {
 	UnhealthyDevices []UnhealthyDevice `json:"unhealthy_devices"`
 	Scrub            *Scrub            `json:"scrub,omitempty"`
 	ScrubSchedule    *ScrubSchedule    `json:"scrub_schedule,omitempty"`
+	Forecast         *Forecast         `json:"forecast,omitempty" jsonschema:"growth trend from daily samples; absent until 7 samples span 7 days"`
+}
+
+// Forecast is a pool's growth trend (D32): least squares over the daily
+// allocated samples of the last 90 days. A days_to_* field is present only
+// when growth is positive and the threshold is still ahead.
+type Forecast struct {
+	Samples           int     `json:"samples"`
+	Days              int     `json:"days" jsonschema:"days between the first and last sample"`
+	GrowthBytesPerDay float64 `json:"growth_bytes_per_day" jsonschema:"negative when the pool is shrinking"`
+	DaysTo80          *int    `json:"days_to_80,omitempty" jsonschema:"whole days until 80% allocated, at most 3650"`
+	DaysTo90          *int    `json:"days_to_90,omitempty" jsonschema:"whole days until 90% allocated, at most 3650"`
+	DaysToFull        *int    `json:"days_to_full,omitempty" jsonschema:"whole days until full, at most 3650"`
+}
+
+const (
+	forecastWindow  = 90 * 24 * time.Hour
+	forecastMin     = 7
+	forecastMaxDays = 3650
+)
+
+// forecastOf fits allocated bytes against day number; nil when there are too
+// few samples or they span under 7 days. size is today's size_bytes.
+func forecastOf(samples []changes.CapacitySample, size, allocated int64) *Forecast {
+	if len(samples) < forecastMin {
+		return nil
+	}
+	var xs, ys []float64
+	var first, last time.Time
+	for i, s := range samples {
+		d, err := time.Parse("2006-01-02", s.Date)
+		if err != nil {
+			return nil
+		}
+		if i == 0 || d.Before(first) {
+			first = d
+		}
+		if i == 0 || d.After(last) {
+			last = d
+		}
+		xs = append(xs, float64(d.Unix())/86400)
+		ys = append(ys, float64(s.Allocated))
+	}
+	span := int(last.Sub(first).Hours() / 24)
+	if span < 7 {
+		return nil
+	}
+	var mx, my float64
+	for i := range xs {
+		mx += xs[i]
+		my += ys[i]
+	}
+	n := float64(len(xs))
+	mx, my = mx/n, my/n
+	var sxy, sxx float64
+	for i := range xs {
+		sxy += (xs[i] - mx) * (ys[i] - my)
+		sxx += (xs[i] - mx) * (xs[i] - mx)
+	}
+	slope := 0.0
+	if sxx > 0 {
+		slope = sxy / sxx
+	}
+	f := &Forecast{Samples: len(samples), Days: span, GrowthBytesPerDay: math.Round(slope)}
+	if slope <= 0 || size <= 0 {
+		return f
+	}
+	to := func(frac float64) *int {
+		target := frac * float64(size)
+		if float64(allocated) >= target {
+			return nil
+		}
+		d := math.Floor((target - float64(allocated)) / slope)
+		if d > forecastMaxDays {
+			d = forecastMaxDays
+		}
+		v := int(d)
+		return &v
+	}
+	f.DaysTo80, f.DaysTo90, f.DaysToFull = to(0.8), to(0.9), to(1)
+	return f
 }
 
 // GetPoolsOut is the get_pools result.
@@ -182,7 +265,15 @@ func (t *tools) getPools(ctx context.Context, _ *sdk.CallToolRequest, _ struct{}
 		byPool[s.PoolName] = s
 	}
 	for _, p := range pools {
-		out.Pools = append(out.Pools, convPool(p, byPool))
+		cp := convPool(p, byPool)
+		if t.cap != nil {
+			if cs, err := t.cap.PoolCapacity(p.Name, t.now().Add(-forecastWindow)); err != nil {
+				t.log.Warn("get_pools: capacity samples unreadable", "err", err)
+			} else {
+				cp.Forecast = forecastOf(cs, p.Size, p.Allocated)
+			}
+		}
+		out.Pools = append(out.Pools, cp)
 	}
 	sort.SliceStable(out.Pools, func(i, j int) bool { return out.Pools[i].Name < out.Pools[j].Name })
 	out.Count = len(out.Pools)
@@ -477,10 +568,61 @@ func (t *tools) listApps(ctx context.Context, _ *sdk.CallToolRequest, _ struct{}
 	return nil, out, nil
 }
 
-// registerHealth adds the five health tools.
+// ---- get_app_stats ----
+
+// AppStatsIn is the get_app_stats input.
+type AppStatsIn struct {
+	Name string `json:"name,omitempty" jsonschema:"one app's name; omit for every app"`
+}
+
+// AppStats is one app's resource use in get_app_stats output.
+type AppStats struct {
+	Name             string  `json:"name"`
+	CPUPercent       float64 `json:"cpu_percent"`
+	MemoryBytes      int64   `json:"memory_bytes"`
+	NetRxBytesPerSec float64 `json:"net_rx_bytes_per_s" jsonschema:"summed over the app's networks"`
+	NetTxBytesPerSec float64 `json:"net_tx_bytes_per_s" jsonschema:"summed over the app's networks"`
+	BlkioReadBytes   int64   `json:"blkio_read_bytes"`
+	BlkioWriteBytes  int64   `json:"blkio_write_bytes"`
+}
+
+// GetAppStatsOut is the get_app_stats result.
+type GetAppStatsOut struct {
+	Link
+	Count int        `json:"count"`
+	Apps  []AppStats `json:"apps"`
+}
+
+func (t *tools) getAppStats(ctx context.Context, _ *sdk.CallToolRequest, in AppStatsIn) (*sdk.CallToolResult, GetAppStatsOut, error) {
+	_, _, st := t.src.Snapshot()
+	out := GetAppStatsOut{Link: t.link(st), Apps: []AppStats{}}
+	if !st.Live() {
+		return nil, out, nil
+	}
+	stats, err := t.src.AppStats(ctx)
+	if err != nil {
+		return nil, out, t.healthErr("get_app_stats", err)
+	}
+	for _, s := range stats {
+		if in.Name != "" && s.Name != in.Name {
+			continue
+		}
+		out.Apps = append(out.Apps, AppStats{Name: Sanitize(s.Name), CPUPercent: round1(s.CPUPercent), MemoryBytes: s.MemoryBytes,
+			NetRxBytesPerSec: math.Round(s.NetRxPerSec), NetTxBytesPerSec: math.Round(s.NetTxPerSec),
+			BlkioReadBytes: s.BlkioRead, BlkioWriteBytes: s.BlkioWrite})
+	}
+	if in.Name != "" && len(out.Apps) == 0 {
+		return nil, out, &toolError{CodeUnknownApp, fmt.Sprintf("no app named %q", Sanitize(in.Name))}
+	}
+	sort.SliceStable(out.Apps, func(i, j int) bool { return out.Apps[i].Name < out.Apps[j].Name })
+	out.Count = len(out.Apps)
+	return nil, out, nil
+}
+
+// registerHealth adds the health tools.
 func (t *tools) registerHealth(s *sdk.Server, ro func(string) *sdk.ToolAnnotations) {
 	sdk.AddTool(s, &sdk.Tool{Name: "get_pools", Title: "Get pool health",
-		Description: "Each ZFS pool's health, capacity (used_percent), summed device errors, unhealthy devices, last scrub and scrub schedule. " +
+		Description: "Each ZFS pool's health, capacity (used_percent) with a growth forecast (days_to_80, days_to_90, days_to_full) once a week of daily samples exists, summed device errors, unhealthy devices, last scrub and scrub schedule. " +
 			"No SMART data is available from TrueNAS 25.10. If reachable is false the NAS link is down and the list is empty. " + untrustedNote,
 		Annotations: ro("Get pool health")}, t.getPools)
 	sdk.AddTool(s, &sdk.Tool{Name: "get_disks", Title: "Get disks",
@@ -499,4 +641,8 @@ func (t *tools) registerHealth(s *sdk.Server, ro func(string) *sdk.ToolAnnotatio
 		Description: "Every installed app with its state and whether an update is pending (update_available). Use list_app_updates for the kind and versions of an update. " +
 			"If reachable is false the NAS link is down and the list is empty. " + untrustedNote,
 		Annotations: ro("List apps")}, t.listApps)
+	sdk.AddTool(s, &sdk.Tool{Name: "get_app_stats", Title: "Get app stats",
+		Description: "One sample of each app's CPU percent, memory, network rates (bytes per second) and disk I/O, or of one app with name. Takes about two seconds. " +
+			"An unknown name is the error unknown_app. If reachable is false the NAS link is down and the list is empty. " + untrustedNote,
+		Annotations: ro("Get app stats")}, t.getAppStats)
 }

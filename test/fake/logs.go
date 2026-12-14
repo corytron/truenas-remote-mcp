@@ -150,6 +150,7 @@ func (s *Server) unsubscribe(c *conn, params []json.RawMessage) (any, map[string
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.unsubscribes++
 	if ls, ok := s.logSubs[id]; ok && ls.conn == c {
 		delete(s.logSubs, id)
 	}
