@@ -9,6 +9,9 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ## Unreleased
 
+### Fixed
+- `get_app_logs` now gives each line its time. TrueNAS sends times as `2026-12-14 06:36:13.200043+00:00`, which the server did not read, so every time was dropped (#110).
+
 ## 1.0 beta 11 (2026-12-14)
 
 Clearer guidance for Claude: "restart" means redeploy, and app CPU percent is a share of the whole NAS.

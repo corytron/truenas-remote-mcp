@@ -173,7 +173,7 @@ func buildLogLines(evs []truenas.LogEvent) ([]LogLine, bool) {
 	for i, e := range evs {
 		all[i].Text = CleanLogLine(e.Data)
 		if e.Timestamp != nil {
-			if t, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(*e.Timestamp)); err == nil {
+			if t, ok := parseLogTime(*e.Timestamp); ok {
 				all[i].Time = t.UTC().Format(time.RFC3339)
 			}
 		}
@@ -230,4 +230,17 @@ func CleanLogLine(s string) string {
 		s = string(r[:MaxLogLineChars]) + "…"
 	}
 	return s
+}
+
+// parseLogTime reads a log event's timestamp. TrueNAS sends Python's
+// str(datetime), "2026-12-14 06:36:13.200043+00:00" (space separator);
+// RFC 3339 is accepted too (#110).
+func parseLogTime(s string) (time.Time, bool) {
+	s = strings.TrimSpace(s)
+	for _, layout := range []string{time.RFC3339Nano, "2006-01-02 15:04:05.999999999-07:00"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
 }

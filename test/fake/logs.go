@@ -135,7 +135,7 @@ func (s *Server) subscribeLogs(c *conn, name string) (any, map[string]any) {
 			if !open {
 				return
 			}
-			ts := fmt.Sprintf("2026-12-14T10:00:%02d.000000000Z", i%60)
+			ts := fmt.Sprintf("2026-12-14 10:00:%02d.200043+00:00", i%60) // TrueNAS sends str(datetime) (#110)
 			c.write(mustJSON(map[string]any{"jsonrpc": "2.0", "method": "collection_update", "params": map[string]any{
 				"msg": "added", "collection": name, "id": fmt.Sprint(i), "fields": map[string]any{"data": l, "timestamp": ts}}}))
 		}

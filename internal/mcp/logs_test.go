@@ -189,3 +189,15 @@ func TestGetAppLogsErrors(t *testing.T) {
 		t.Fatal("logs read without the scope")
 	}
 }
+
+func TestParseLogTime(t *testing.T) {
+	for _, in := range []string{"2026-12-14 06:36:13.200043+00:00", "2026-12-14 06:36:13+00:00", "2026-12-14T06:36:13.2Z"} {
+		got, ok := parseLogTime(in)
+		if !ok || got.UTC().Format("15:04:05") != "06:36:13" {
+			t.Errorf("parseLogTime(%q) = %v, %v", in, got, ok)
+		}
+	}
+	if _, ok := parseLogTime("None"); ok {
+		t.Error("parsed None")
+	}
+}
