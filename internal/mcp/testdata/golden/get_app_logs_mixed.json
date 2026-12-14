@@ -1,0 +1,61 @@
+{
+  "apps": [
+    {
+      "container": "jellyfin",
+      "count": 5,
+      "lines": [
+        {
+          "text": "starting service",
+          "time": "2026-12-14T10:00:00Z"
+        },
+        {
+          "text": "INFO listening on :8080",
+          "time": "2026-12-14T10:00:01Z"
+        },
+        {
+          "text": "connecting with password=[redacted] to db",
+          "time": "2026-12-14T10:00:02Z"
+        },
+        {
+          "text": "upstream replied after Bearer [redacted] was sent",
+          "time": "2026-12-14T10:00:03Z"
+        },
+        {
+          "text": "plain line with\ttab andbell",
+          "time": "2026-12-14T10:00:04Z"
+        }
+      ],
+      "name": "jellyfin",
+      "truncated": false
+    },
+    {
+      "count": 0,
+      "error": "unknown_app: no installed app has exactly that name; use a name from list_apps",
+      "lines": [],
+      "name": "nope",
+      "truncated": false
+    },
+    {
+      "count": 0,
+      "error": "not_running: that app is STOPPED; TrueNAS gives logs only for a running, deploying or crashed app",
+      "lines": [],
+      "name": "adguard",
+      "truncated": false
+    },
+    {
+      "count": 0,
+      "error": "own_app: that is this server's own app; its log is not available through this tool",
+      "lines": [],
+      "name": "mcp",
+      "truncated": false
+    },
+    {
+      "count": 0,
+      "error": "choose_container: that app has several containers; pass container as one of: web, db",
+      "lines": [],
+      "name": "nextcloud",
+      "truncated": false
+    }
+  ],
+  "count": 5
+}

@@ -9,6 +9,10 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ## Unreleased
 
+### Changed
+- `get_app_logs` can read up to 10 apps in one call (`names`; `name` still works), all at the same time. A failing app gets its own `error` and the others are still read; `container` is for one app only; the 64 KiB cap is split evenly between the apps. The answer is now `{count, apps[...]}` (#113).
+- `get_system_status`, `get_pools`, `get_disks` and the 15-minute health read now ask TrueNAS for their parts at the same time, so they answer sooner and one slow read no longer holds up the others. Their answers are unchanged (#113).
+
 ### Fixed
 - `get_app_logs` now gives each line its time. TrueNAS sends times as `2026-12-14 06:36:13.200043+00:00`, which the server did not read, so every time was dropped (#110).
 

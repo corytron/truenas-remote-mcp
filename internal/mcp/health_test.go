@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"reflect"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -396,5 +398,104 @@ func TestGetPoolsForecast(t *testing.T) {
 	golden(t, "get_pools_forecast", m)
 	if m["pools"].([]any)[0].(map[string]any)["forecast"] == nil {
 		t.Errorf("no forecast: %v", m)
+	}
+}
+
+// barrierSource holds every health read until n have started, so only a
+// parallel run gets through (D33); a serial run fails by timeout.
+type barrierSource struct {
+	*stubSource
+	n       int32
+	started atomic.Int32
+	open    chan struct{}
+	once    sync.Once
+}
+
+func newBarrier(n int32) *barrierSource {
+	return &barrierSource{stubSource: &stubSource{st: live()}, n: n, open: make(chan struct{})}
+}
+
+func (b *barrierSource) wait() error {
+	if b.started.Add(1) >= b.n {
+		b.once.Do(func() { close(b.open) })
+	}
+	select {
+	case <-b.open:
+		return nil
+	case <-time.After(3 * time.Second):
+		return errors.New("reads did not overlap")
+	}
+}
+func (b *barrierSource) Pools(ctx context.Context) ([]truenas.Pool, error) {
+	if err := b.wait(); err != nil {
+		return nil, err
+	}
+	return b.stubSource.Pools(ctx)
+}
+func (b *barrierSource) PoolScrubs(ctx context.Context) ([]truenas.PoolScrub, error) {
+	if err := b.wait(); err != nil {
+		return nil, err
+	}
+	return b.stubSource.PoolScrubs(ctx)
+}
+func (b *barrierSource) Disks(ctx context.Context) ([]truenas.Disk, error) {
+	if err := b.wait(); err != nil {
+		return nil, err
+	}
+	return b.stubSource.Disks(ctx)
+}
+func (b *barrierSource) DiskTemperatures(ctx context.Context) (map[string]*float64, error) {
+	if err := b.wait(); err != nil {
+		return nil, err
+	}
+	return b.stubSource.DiskTemperatures(ctx)
+}
+func (b *barrierSource) Version(ctx context.Context) (string, error) {
+	if err := b.wait(); err != nil {
+		return "", err
+	}
+	return b.stubSource.Version(ctx)
+}
+func (b *barrierSource) UpdateStatus(ctx context.Context) (truenas.UpdateStatus, error) {
+	if err := b.wait(); err != nil {
+		return truenas.UpdateStatus{}, err
+	}
+	return b.stubSource.UpdateStatus(ctx)
+}
+func (b *barrierSource) UpdateConfig(ctx context.Context) (truenas.UpdateConfig, error) {
+	if err := b.wait(); err != nil {
+		return truenas.UpdateConfig{}, err
+	}
+	return b.stubSource.UpdateConfig(ctx)
+}
+func (b *barrierSource) RebootInfo(ctx context.Context) (truenas.RebootInfo, error) {
+	if err := b.wait(); err != nil {
+		return truenas.RebootInfo{}, err
+	}
+	return b.stubSource.RebootInfo(ctx)
+}
+func (b *barrierSource) Certificates(ctx context.Context) ([]truenas.Certificate, error) {
+	if err := b.wait(); err != nil {
+		return nil, err
+	}
+	return b.stubSource.Certificates(ctx)
+}
+
+func TestHealthReadsRunInParallel(t *testing.T) {
+	for _, c := range []struct {
+		tool string
+		n    int32
+	}{{"get_system_status", 5}, {"get_pools", 2}, {"get_disks", 2}} {
+		t.Run(c.tool, func(t *testing.T) {
+			b := newBarrier(c.n)
+			r := newRig(t, b, newStore(t), nil)
+			res := call(t, r.session(t), c.tool, map[string]any{})
+			if res.IsError {
+				t.Fatalf("reads ran one after another: %s", text(res))
+			}
+			if b.started.Load() != c.n {
+				t.Fatalf("started %d reads, want %d", b.started.Load(), c.n)
+			}
+		})
 	}
 }

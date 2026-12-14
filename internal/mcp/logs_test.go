@@ -2,7 +2,11 @@ package mcp
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -50,7 +54,7 @@ func TestCleanLogLine(t *testing.T) {
 func TestBuildLogLinesCap(t *testing.T) {
 	ts := "2026-12-14T11:00:01.5+01:00"
 	evs := []truenas.LogEvent{{Data: "a", Timestamp: &ts}, {Data: "b"}}
-	ls, tr := buildLogLines(evs)
+	ls, tr := buildLogLines(evs, MaxLogBytes)
 	if tr || len(ls) != 2 || ls[0].Time != "2026-12-14T10:00:01Z" || ls[1].Time != "" {
 		t.Fatalf("small: %+v %v", ls, tr)
 	}
@@ -59,7 +63,7 @@ func TestBuildLogLinesCap(t *testing.T) {
 	for i := 0; i < 40; i++ {
 		evs = append(evs, truenas.LogEvent{Data: strings.Repeat("x", 1999) + string(rune('a'+i%26))})
 	}
-	ls, tr = buildLogLines(evs)
+	ls, tr = buildLogLines(evs, MaxLogBytes)
 	if !tr || len(ls) != 32 || ls[len(ls)-1].Text != evs[39].Data[:1999]+"n" {
 		t.Fatalf("capped: %d lines, truncated %v", len(ls), tr)
 	}
@@ -116,7 +120,8 @@ func TestGetAppLogsEndToEnd(t *testing.T) {
 	cs := r.session(t)
 	m := structured(t, call(t, cs, "get_app_logs", map[string]any{"name": "jellyfin"}))
 	golden(t, "get_app_logs", m)
-	if m["container"] != "jellyfin" || m["count"] != float64(len(fake.DefaultLogLines)) || m["truncated"] != false {
+	a0 := m["apps"].([]any)[0].(map[string]any)
+	if m["count"] != float64(1) || a0["container"] != "jellyfin" || a0["count"] != float64(len(fake.DefaultLogLines)) || a0["truncated"] != false {
 		t.Fatalf("out: %v", m)
 	}
 	body := text(call(t, cs, "get_app_logs", map[string]any{"name": "jellyfin"}))
@@ -130,7 +135,7 @@ func TestGetAppLogsEndToEnd(t *testing.T) {
 	}
 	// Multi-container app with a container named; lines clamped to 500.
 	m = structured(t, call(t, cs, "get_app_logs", map[string]any{"name": "nextcloud", "container": "db", "lines": 9999}))
-	if m["container"] != "db" {
+	if m["apps"].([]any)[0].(map[string]any)["container"] != "db" {
 		t.Fatalf("container: %v", m)
 	}
 	if tails := s.LogSubscribes(); tails[len(tails)-1] != MaxLogLines {
@@ -199,5 +204,121 @@ func TestParseLogTime(t *testing.T) {
 	}
 	if _, ok := parseLogTime("None"); ok {
 		t.Error("parsed None")
+	}
+}
+
+// gate is a LogReader that holds every AppLogs call until n have started, so
+// only a parallel run gets through; a serial run times out.
+type gate struct {
+	LogReader
+	n       int32
+	started atomic.Int32
+	open    chan struct{}
+	once    sync.Once
+}
+
+func (g *gate) AppLogs(ctx context.Context, app, cid string, lines int, q, tot time.Duration) ([]truenas.LogEvent, error) {
+	if g.started.Add(1) >= g.n {
+		g.once.Do(func() { close(g.open) })
+	}
+	select {
+	case <-g.open:
+	case <-time.After(3 * time.Second):
+		return nil, errors.New("reads did not overlap")
+	}
+	return g.LogReader.AppLogs(ctx, app, cid, lines, q, tot)
+}
+
+func multiLogsRig(t *testing.T, wrap func(LogReader) LogReader) (*rig, *fake.Server) {
+	t.Helper()
+	r, s := updateRig(t, func(o *Options) {
+		o.Logs = o.Updater.(LogReader)
+		if wrap != nil {
+			o.Logs = wrap(o.Logs)
+		}
+		o.LogQuiet, o.LogTotal = 300*time.Millisecond, 5*time.Second
+	})
+	s.SeedLogApps()
+	s.SetApp("gitea", "1.0.0")
+	s.SetAppContainers("gitea", "RUNNING", fake.Container{ID: "c-gt", Service: "gitea", Image: "gitea:1", State: "running"})
+	r.good = r.auth.tokenScope(t, "logs", resource, time.Hour, logsScopes)
+	return r, s
+}
+
+func TestGetAppLogsSeveralAppsParallel(t *testing.T) {
+	g := &gate{n: 2, open: make(chan struct{})}
+	r, s := multiLogsRig(t, func(l LogReader) LogReader { g.LogReader = l; return g })
+	s.SetLogs("c-jf", "jf one", "jf two")
+	s.SetLogs("c-gt", "gt one")
+	m := structured(t, call(t, r.session(t), "get_app_logs",
+		map[string]any{"names": []string{"jellyfin", "gitea", "jellyfin"}, "name": "gitea"}))
+	golden(t, "get_app_logs_several", m)
+	apps := m["apps"].([]any)
+	if m["count"] != float64(2) || len(apps) != 2 {
+		t.Fatalf("de-duplication: %v", m)
+	}
+	for i, want := range []string{"jellyfin", "gitea"} {
+		a := apps[i].(map[string]any)
+		if a["name"] != want || a["error"] != nil || a["count"] == float64(0) {
+			t.Fatalf("app %d: %v", i, a)
+		}
+	}
+	if g.started.Load() != 2 {
+		t.Fatalf("reads started: %d", g.started.Load())
+	}
+}
+
+func TestGetAppLogsMixedErrors(t *testing.T) {
+	r, s := multiLogsRig(t, nil)
+	m := structured(t, call(t, r.session(t), "get_app_logs",
+		map[string]any{"names": []string{"jellyfin", "nope", "adguard", "mcp", "nextcloud"}}))
+	golden(t, "get_app_logs_mixed", m)
+	apps := m["apps"].([]any)
+	wantErr := []string{"", CodeUnknownApp, CodeNotRunning, CodeOwnApp, CodeChooseContainer}
+	for i, w := range wantErr {
+		e, _ := apps[i].(map[string]any)["error"].(string)
+		if (w == "" && e != "") || !strings.HasPrefix(e, w) {
+			t.Fatalf("app %d error %q, want %q", i, e, w)
+		}
+	}
+	if len(s.LogSubscribes()) != 1 {
+		t.Fatalf("only the good app is read: %v", s.LogSubscribes())
+	}
+	cs := r.session(t)
+	for name, args := range map[string]map[string]any{
+		"container with two": {"names": []string{"jellyfin", "gitea"}, "container": "x"},
+		"eleven":             {"names": []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"}},
+	} {
+		if c := toolErrCode(t, call(t, cs, "get_app_logs", args)); c != codeBadLogInput {
+			t.Fatalf("%s: %s", name, c)
+		}
+	}
+}
+
+func TestGetAppLogsCapSplit(t *testing.T) {
+	r, s := multiLogsRig(t, nil)
+	long := strings.Repeat("x", 1990)
+	var ls []string
+	for i := 0; i < 40; i++ { // 80 KB each
+		ls = append(ls, long+fmt.Sprintf("%05d", i))
+	}
+	s.SetLogs("c-jf", ls...)
+	s.SetLogs("c-gt", ls...)
+	m := structured(t, call(t, r.session(t), "get_app_logs",
+		map[string]any{"names": []string{"jellyfin", "gitea"}, "lines": 500}))
+	total := 0
+	for _, a := range m["apps"].([]any) {
+		a := a.(map[string]any)
+		sz := 0
+		for _, l := range a["lines"].([]any) {
+			sz += len(l.(map[string]any)["text"].(string))
+		}
+		if a["truncated"] != true || sz > MaxLogBytes/2 || sz == 0 {
+			t.Fatalf("share: %v bytes, truncated %v", sz, a["truncated"])
+		}
+		total += sz
+	}
+	if total > MaxLogBytes {
+		t.Fatalf("total %d", total)
 	}
 }
