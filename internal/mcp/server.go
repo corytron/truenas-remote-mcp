@@ -119,6 +119,7 @@ func NewServer(o Options) *sdk.Server {
 		WebsiteURL: "https://github.com/corytron/truenas-remote-mcp", Icons: serverIcons(o.Resource)}, &sdk.ServerOptions{
 		Instructions: instr + untrustedNote,
 	})
+	s.AddReceivingMiddleware(clientLog(o.Log))
 	ro := func(title string) *sdk.ToolAnnotations {
 		f := false
 		return &sdk.ToolAnnotations{Title: title, ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &f}
