@@ -9,6 +9,10 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ## Unreleased
 
+## 1.0 beta 12 (2026-12-14)
+
+Parallel work on the NAS: restart or update several apps in one go, run side by side; faster status reads; logs from several apps at once, now with timestamps.
+
 ### Changed
 - `get_app_logs` can read up to 10 apps in one call (`names`; `name` still works), all at the same time. A failing app gets its own `error` and the others are still read; `container` is for one app only; the 64 KiB cap is split evenly between the apps. The answer is now `{count, apps[...]}` (#113).
 - `get_system_status`, `get_pools`, `get_disks` and the 15-minute health read now ask TrueNAS for their parts at the same time, so they answer sooner and one slow read no longer holds up the others. Their answers are unchanged (#113).
