@@ -9,6 +9,9 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ## Unreleased
 
+### Fixed
+- The MCP Registry listing now publishes. The registry refused the transport URL in `server.json` because it had no scheme (#100).
+
 ## 1.0 beta 9 (2026-12-14)
 
 Release 2, "why is it broken, and fix it". Claude can read an app's recent logs, see each app's CPU and memory use, forecast when each pool will fill, and start, stop or redeploy an app after a preview. Logs and app control are each off until you turn them on, and each needs its own tick on the consent page.
