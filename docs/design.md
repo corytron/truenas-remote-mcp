@@ -188,6 +188,8 @@ Official MCP Go SDK (`modelcontextprotocol/go-sdk`, pinned v1.9.x), streamable H
 
 **Updates.** Each app reports `update_kind`: `version` (a new catalog version) or `image` (same app version, newer container image), with versions where TrueNAS provides them.
 
+**Client log (#80).** Each handshake (`initialize`, or `server/discover` in the newer protocol) and each `tools/list` logs one INFO line, `mcp client`, with the method, the client's name and version (sanitized, capped at 80 characters), the protocol version, the grant's scopes and, for `tools/list`, how many tools were sent. It never logs tokens or addresses. If a client shows fewer tools than the log says it was sent, it is reading its own cached copy.
+
 **Output shapes and errors (decided in #6).** Every tool returns structured content (JSON, with an output schema) plus the same JSON as text. Field names are snake_case, lists are always arrays (never null), and the golden files in `internal/mcp/testdata/golden/` pin the shapes.
 
 - `list_alerts`: `{reachable, last_sync?, count, alerts[]}`; each alert is `{id, klass, level, level_rank, level_meaning, text, first_seen, last_occurrence}`, sorted by rank (highest first), then age. `text` is the rendered alert text (`formatted`, else `text`). Alert `args` are never returned.

@@ -9,6 +9,9 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ## Unreleased
 
+### Added
+- The log has an `mcp client` line for each connection and each tool-list request: the client, its scopes and how many tools it was sent. If Claude shows fewer tools than the log says it was sent, it is reading its own cached copy (#80).
+
 ## 1.0 beta 6 (2026-12-14)
 
 Claude now understands the health changes beta 5 added, so it reports them instead of leaving them out.
