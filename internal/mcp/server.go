@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/corytron/truenas-remote-mcp/internal/oauth"
+	"github.com/corytron/truenas-remote-mcp/internal/web"
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -114,7 +115,8 @@ func NewServer(o Options) *sdk.Server {
 	if o.Updater != nil {
 		instr += "update_app can update an app, only when the user asked for it (preview first). "
 	}
-	s := sdk.NewServer(&sdk.Implementation{Name: "truenas-remote-mcp", Version: o.Version}, &sdk.ServerOptions{
+	s := sdk.NewServer(&sdk.Implementation{Name: "truenas-remote-mcp", Title: "TrueNAS", Version: o.Version,
+		WebsiteURL: "https://github.com/corytron/truenas-remote-mcp", Icons: serverIcons(o.Resource)}, &sdk.ServerOptions{
 		Instructions: instr + untrustedNote,
 	})
 	ro := func(title string) *sdk.ToolAnnotations {
@@ -161,4 +163,19 @@ func NewServer(o Options) *sdk.Server {
 		u.register(s)
 	}
 	return s
+}
+
+// serverIcons are the connector icon, same-origin with the MCP URL as the
+// spec asks (#68). Empty when the resource is not an absolute https URL.
+func serverIcons(resource string) []sdk.Icon {
+	u, err := url.Parse(resource)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return nil
+	}
+	origin := "https://" + u.Host
+	return []sdk.Icon{
+		{Source: origin + web.IconURLs[0], MIMEType: "image/png", Sizes: []string{"256x256"}},
+		{Source: origin + web.IconURLs[1], MIMEType: "image/png", Sizes: []string{"512x512"}},
+		{Source: origin + "/favicon.svg", MIMEType: "image/svg+xml", Sizes: []string{"any"}},
+	}
 }

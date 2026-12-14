@@ -667,3 +667,15 @@ func eventually(t *testing.T, what string, f func() bool) {
 	}
 	t.Fatalf("timed out waiting for %s", what)
 }
+
+// The server info carries our icon, same-origin with the MCP URL (#68).
+func TestServerIcons(t *testing.T) {
+	icons := serverIcons("https://mcp.example.net/mcp")
+	if len(icons) != 3 || icons[0].Source != "https://mcp.example.net/assets/icon-256.png" ||
+		icons[1].Sizes[0] != "512x512" || icons[2].Source != "https://mcp.example.net/favicon.svg" {
+		t.Fatalf("icons: %+v", icons)
+	}
+	if serverIcons("http://mcp.example.net/mcp") != nil || serverIcons("") != nil {
+		t.Fatal("icons for a non-https resource")
+	}
+}
