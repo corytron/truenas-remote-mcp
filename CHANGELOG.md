@@ -9,6 +9,10 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ## Unreleased
 
+## 1.0 beta 6 (2026-12-14)
+
+Claude now understands the health changes beta 5 added, so it reports them instead of leaving them out.
+
 ### Fixed
 - Claude is now told what `health_changed` entries mean, and that the first sync after a fresh start or an upgrade lists the current health facts as the starting state. Before this, Claude could leave health changes out of its answers (#76).
 
