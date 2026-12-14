@@ -27,6 +27,11 @@ func TestCleanLogLine(t *testing.T) {
 		{"password colon quoted", `{"password": "hunter 2", "user": "bob"}`, `{"password": [redacted], "user": "bob"}`},
 		{"upper passwd", "PASSWD: s3cr3t", "PASSWD: [redacted]"},
 		{"prefixed secret", "CLIENT_SECRET=abc DB_TOKEN=def", "CLIENT_SECRET=[redacted] DB_TOKEN=[redacted]"},
+		{"secret with suffix", "AWS_SECRET_ACCESS_KEY=abc", "AWS_SECRET_ACCESS_KEY=[redacted]"},
+		{"short keys", "pass=x pwd: y", "pass=[redacted] pwd: [redacted]"},
+		{"passed survives", "tests passed: 3", "tests passed: 3"},
+		{"private key", "private_" + "key=abc credentials: def", "private_" + "key=[redacted] credentials: [redacted]"}, // split so gitleaks does not flag the fixture
+		{"url credentials", "dial postgres://bob:hunter2@db:5432/x", "dial postgres://bob:[redacted]@db:5432/x"},
 		{"api key forms", "api_key=1 apikey=2 api-key: 3", "api_key=[redacted] apikey=[redacted] api-key: [redacted]"},
 		{"authorization rest of line", "Authorization: Basic dXNlcjpwdw== extra", "Authorization: [redacted]"},
 		{"bearer", "sent Bearer abc.def-ghi to server", "sent Bearer [redacted] to server"},

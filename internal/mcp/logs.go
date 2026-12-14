@@ -204,8 +204,12 @@ var (
 	// the run up to white space. For authorization the whole rest of the line
 	// goes (the value is "Scheme credentials").
 	authRE   = regexp.MustCompile(`(?i)(authorization["']?\s*[=:]\s*).*`)
-	secretRE = regexp.MustCompile(`(?i)((?:password|passwd|secret|token|api[_-]?key)["']?\s*[=:]\s*)(?:"[^"]*"?|'[^']*'?|\S+)`)
+	// The key may carry a suffix (AWS_SECRET_ACCESS_KEY, token_hash); short
+	// keys (pass, pwd) must stand alone so "passed: 3" survives (#94 review).
+	secretRE = regexp.MustCompile(`(?i)((?:(?:password|passwd|secret|token|api[_-]?key|credential|private[_-]?key)[\w-]*|\b(?:pass|pwd))["']?\s*[=:]\s*)(?:"[^"]*"?|'[^']*'?|\S+)`)
 	bearerRE = regexp.MustCompile(`(?i)(\bbearer\s+)\S+`)
+	// user:password@ in a URL.
+	urlCredRE = regexp.MustCompile(`(://[^/\s:@]+:)[^@\s/]+@`)
 )
 
 // CleanLogLine strips terminal escapes and control characters (tab stays),
@@ -228,6 +232,7 @@ func CleanLogLine(s string) string {
 	s = authRE.ReplaceAllString(s, "${1}[redacted]")
 	s = secretRE.ReplaceAllString(s, "${1}[redacted]")
 	s = bearerRE.ReplaceAllString(s, "${1}[redacted]")
+	s = urlCredRE.ReplaceAllString(s, "${1}[redacted]@")
 	if utf8.RuneCountInString(s) > MaxLogLineChars {
 		r := []rune(s)
 		s = string(r[:MaxLogLineChars]) + "…"
