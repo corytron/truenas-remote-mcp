@@ -143,7 +143,8 @@ func convPool(p truenas.Pool, scrubs map[string]truenas.PoolScrub) Pool {
 				out.Errors.Write += d.Stats.WriteErrors
 				out.Errors.Checksum += d.Stats.ChecksumErrors
 			}
-			if d.Status != "ONLINE" {
+			// A hot spare waiting to be used reports AVAIL: that is healthy.
+			if d.Status != "ONLINE" && !(k == "spare" && d.Status == "AVAIL") {
 				name := d.Name
 				if d.Disk != nil && *d.Disk != "" {
 					name = *d.Disk
@@ -336,7 +337,7 @@ type Certificate struct {
 	Common   string `json:"common"`
 	Expires  string `json:"expires" jsonschema:"RFC 3339 UTC; empty if TrueNAS gave no parseable date"`
 	Expired  bool   `json:"expired"`
-	DaysLeft int    `json:"days_left" jsonschema:"whole days until expiry, negative once expired"`
+	DaysLeft *int   `json:"days_left,omitempty" jsonschema:"whole days until expiry, negative once expired; absent when the date could not be read"`
 }
 
 // GetSystemStatusOut is the get_system_status result. Count is the number of
@@ -364,7 +365,8 @@ func convCert(c truenas.Certificate, now time.Time) Certificate {
 	out := Certificate{Name: Sanitize(c.Name), Common: Sanitize(c.Common), Expired: c.Expired}
 	if u, ok := parseCertTime(c.Until); ok {
 		out.Expires = u.UTC().Format(time.RFC3339)
-		out.DaysLeft = int(math.Floor(u.Sub(now).Hours() / 24))
+		d := int(math.Floor(u.Sub(now).Hours() / 24))
+		out.DaysLeft = &d
 	}
 	return out
 }
@@ -390,6 +392,9 @@ func convSystem(ver string, us truenas.UpdateStatus, uc truenas.UpdateConfig, ri
 	}
 	sort.SliceStable(out.Certificates, func(i, j int) bool {
 		x, y := out.Certificates[i], out.Certificates[j]
+		if (x.Expires == "") != (y.Expires == "") {
+			return y.Expires == "" // unreadable dates last
+		}
 		if x.Expires != y.Expires {
 			return x.Expires < y.Expires
 		}

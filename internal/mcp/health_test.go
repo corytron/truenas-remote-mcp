@@ -84,8 +84,9 @@ func TestConvPool(t *testing.T) {
 	if got.Errors != (DeviceErrors{Read: 11, Write: 2, Checksum: 7}) {
 		t.Errorf("errors = %+v", got.Errors)
 	}
-	want := []UnhealthyDevice{{"1234567890", "UNAVAIL"}, {"g4", "AVAIL"}}
-	if len(got.UnhealthyDevices) != 2 || got.UnhealthyDevices[0] != want[0] || got.UnhealthyDevices[1] != want[1] {
+	// The AVAIL spare (g4) is healthy and not listed.
+	want := []UnhealthyDevice{{"1234567890", "UNAVAIL"}}
+	if len(got.UnhealthyDevices) != 1 || got.UnhealthyDevices[0] != want[0] {
 		t.Errorf("unhealthy = %+v", got.UnhealthyDevices)
 	}
 	if got.ScrubSchedule == nil || got.ScrubSchedule.Schedule != "00 00 * * 7" || got.Scrub != nil {
@@ -120,7 +121,7 @@ func TestConvTaskState(t *testing.T) {
 func TestParseCertTimeAndDaysLeft(t *testing.T) {
 	now := time.Date(2027, 1, 10, 13, 7, 45, 0, time.UTC)
 	c := convCert(truenas.Certificate{Name: "default", Until: "Tue Jan 19 13:07:45 2027"}, now)
-	if c.Expires != "2027-01-19T13:07:45Z" || c.DaysLeft != 9 {
+	if c.Expires != "2027-01-19T13:07:45Z" || c.DaysLeft == nil || *c.DaysLeft != 9 {
 		t.Errorf("cert = %+v", c)
 	}
 	// Single-digit day is space padded in the C locale.
@@ -128,10 +129,10 @@ func TestParseCertTimeAndDaysLeft(t *testing.T) {
 		t.Errorf("padded day: %+v", c)
 	}
 	// Expired: days_left is negative, floor.
-	if c := convCert(truenas.Certificate{Until: "Tue Jan  5 13:07:45 2027", Expired: true}, now); c.DaysLeft != -5 || !c.Expired {
+	if c := convCert(truenas.Certificate{Until: "Tue Jan  5 13:07:45 2027", Expired: true}, now); c.DaysLeft == nil || *c.DaysLeft != -5 || !c.Expired {
 		t.Errorf("expired: %+v", c)
 	}
-	if c := convCert(truenas.Certificate{Until: "junk"}, now); c.Expires != "" || c.DaysLeft != 0 {
+	if c := convCert(truenas.Certificate{Until: "junk"}, now); c.Expires != "" || c.DaysLeft != nil {
 		t.Errorf("junk: %+v", c)
 	}
 }

@@ -135,6 +135,9 @@ func TestNeverSelectOrCall(t *testing.T) {
 	}
 	fset := token.NewFileSet()
 	files, _ := filepath.Glob("*.go")
+	if len(files) == 0 {
+		t.Fatal("no Go files to scan")
+	}
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
 			continue

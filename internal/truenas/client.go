@@ -265,7 +265,7 @@ func (c *Client) Apps(ctx context.Context) ([]App, error) {
 	var apps []App
 	sel := map[string]any{"select": []string{"name", "id", "state", "upgrade_available", "image_updates_available",
 		"version", "human_version", "latest_version", "custom_app", "migrated"}}
-	if err := c.call(ctx, "app.query", []any{[]any{}, sel}, &apps); err != nil {
+	if err := c.query(ctx, "app.query", []any{[]any{}, sel}, &apps); err != nil {
 		return nil, err
 	}
 	return apps, nil

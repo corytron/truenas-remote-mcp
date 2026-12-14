@@ -592,8 +592,11 @@
                 "type": "string"
               },
               "days_left": {
-                "description": "whole days until expiry, negative once expired",
-                "type": "integer"
+                "description": "whole days until expiry, negative once expired; absent when the date could not be read",
+                "type": [
+                  "null",
+                  "integer"
+                ]
               },
               "expired": {
                 "type": "boolean"
@@ -610,8 +613,7 @@
               "name",
               "common",
               "expires",
-              "expired",
-              "days_left"
+              "expired"
             ],
             "type": "object"
           },

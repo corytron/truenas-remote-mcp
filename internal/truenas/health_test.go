@@ -66,3 +66,17 @@ func TestHealthReadWithoutRole(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// app.query without APPS_READ is a NotAuthorizedError too, so list_apps can
+// answer missing_role (review of #67).
+func TestAppsWithoutRole(t *testing.T) {
+	s := fake.New(fake.Options{Roles: []string{"ALERT_LIST_READ"}})
+	defer s.Close()
+	c := start(t, s, nil)
+	waitSync(t, c)
+	_, err := c.Apps(context.Background())
+	var na *truenas.NotAuthorizedError
+	if !errors.As(err, &na) || na.Method != "app.query" {
+		t.Fatalf("Apps without role = %v", err)
+	}
+}
