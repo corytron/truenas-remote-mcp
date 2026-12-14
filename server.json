@@ -15,7 +15,7 @@
       "identifier": "ghcr.io/corytron/truenas-remote-mcp:v0.0.0-dev",
       "transport": {
         "type": "streamable-http",
-        "url": "{TRUENAS_MCP_PUBLIC_URL}/mcp"
+        "url": "http://localhost:8080/mcp"
       },
       "environmentVariables": [
         {
