@@ -8,6 +8,20 @@
         "level_rank": 3
       }
     ],
+    "health": [
+      {
+        "fact": "state",
+        "subject": "nextcloud",
+        "type": "app",
+        "value": "RUNNING"
+      },
+      {
+        "fact": "status",
+        "subject": "tank",
+        "type": "pool",
+        "value": "ONLINE"
+      }
+    ],
     "nas_reachable": true,
     "updates": []
   },
