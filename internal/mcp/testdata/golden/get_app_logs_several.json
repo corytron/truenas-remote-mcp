@@ -1,0 +1,33 @@
+{
+  "apps": [
+    {
+      "container": "jellyfin",
+      "count": 2,
+      "lines": [
+        {
+          "text": "jf one",
+          "time": "2026-12-14T10:00:00Z"
+        },
+        {
+          "text": "jf two",
+          "time": "2026-12-14T10:00:01Z"
+        }
+      ],
+      "name": "jellyfin",
+      "truncated": false
+    },
+    {
+      "container": "gitea",
+      "count": 1,
+      "lines": [
+        {
+          "text": "gt one",
+          "time": "2026-12-14T10:00:00Z"
+        }
+      ],
+      "name": "gitea",
+      "truncated": false
+    }
+  ],
+  "count": 2
+}

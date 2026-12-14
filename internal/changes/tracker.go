@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/corytron/truenas-remote-mcp/internal/truenas"
@@ -197,29 +198,39 @@ func (t *Tracker) readHealth(ctx context.Context) *HealthReads {
 			t.Log.Warn(fmt.Sprintf("%s failed; its health facts left as is", what), "err", err)
 		}
 	}
-	var err error
-	if h.Pools, err = t.Source.Pools(ctx); err != nil {
-		fail("pool.query", err)
+	// The reads are independent and the connection matches answers by id, so
+	// they run at the same time (D33); each keeps its own flag and log line.
+	var pErr, tErr, uErr, rErr, cErr error
+	var wg sync.WaitGroup
+	run := func(f func()) {
+		wg.Add(1)
+		go func() { defer wg.Done(); f() }()
+	}
+	run(func() { h.Pools, pErr = t.Source.Pools(ctx) })
+	run(func() { h.Tasks, tErr = t.Source.SnapshotTasks(ctx) })
+	run(func() { h.Update, uErr = t.Source.UpdateStatus(ctx) })
+	run(func() { h.Reboot, rErr = t.Source.RebootInfo(ctx) })
+	run(func() { h.Certs, cErr = t.Source.Certificates(ctx) })
+	wg.Wait()
+	if pErr != nil {
+		fail("pool.query", pErr)
 	} else {
 		h.PoolsOK = true
 	}
-	if h.Tasks, err = t.Source.SnapshotTasks(ctx); err != nil {
-		fail("pool.snapshottask.query", err)
+	if tErr != nil {
+		fail("pool.snapshottask.query", tErr)
 	} else {
 		h.TasksOK = true
 	}
-	var e1, e2 error
-	h.Update, e1 = t.Source.UpdateStatus(ctx)
-	h.Reboot, e2 = t.Source.RebootInfo(ctx)
-	if e1 != nil {
-		fail("update.status", e1)
-	} else if e2 != nil {
-		fail("system.reboot.info", e2)
+	if uErr != nil {
+		fail("update.status", uErr)
+	} else if rErr != nil {
+		fail("system.reboot.info", rErr)
 	} else {
 		h.SystemOK = true
 	}
-	if h.Certs, err = t.Source.Certificates(ctx); err != nil {
-		fail("certificate.query", err)
+	if cErr != nil {
+		fail("certificate.query", cErr)
 	} else {
 		h.CertsOK = true
 	}

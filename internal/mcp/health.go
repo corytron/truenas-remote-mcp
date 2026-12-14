@@ -7,6 +7,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/corytron/truenas-remote-mcp/internal/changes"
@@ -47,6 +48,28 @@ func (t *tools) healthErr(tool string, err error) error {
 	}
 	t.log.Warn(tool+": query failed", "err", err)
 	return &toolError{CodeNASError, "TrueNAS did not answer the query; try again later"}
+}
+
+// parallel runs the functions at the same time and waits for all of them
+// (D33). It does not cancel on the first error: each caller keeps its own
+// error handling.
+func parallel(fs ...func()) {
+	var wg sync.WaitGroup
+	for _, f := range fs {
+		wg.Add(1)
+		go func() { defer wg.Done(); f() }()
+	}
+	wg.Wait()
+}
+
+// firstErr is the first non-nil error in order, as a serial run would give.
+func firstErr(errs []error) error {
+	for _, e := range errs {
+		if e != nil {
+			return e
+		}
+	}
+	return nil
 }
 
 func round1(f float64) float64 { return math.Round(f*10) / 10 }
@@ -252,12 +275,16 @@ func (t *tools) getPools(ctx context.Context, _ *sdk.CallToolRequest, _ struct{}
 	if !st.Live() {
 		return nil, out, nil
 	}
-	pools, err := t.src.Pools(ctx)
-	if err != nil {
-		return nil, out, t.healthErr("get_pools", err)
-	}
-	scrubs, err := t.src.PoolScrubs(ctx)
-	if err != nil {
+	var (
+		pools  []truenas.Pool
+		scrubs []truenas.PoolScrub
+		errs   [2]error
+	)
+	parallel(
+		func() { pools, errs[0] = t.src.Pools(ctx) },
+		func() { scrubs, errs[1] = t.src.PoolScrubs(ctx) },
+	)
+	if err := firstErr(errs[:]); err != nil {
 		return nil, out, t.healthErr("get_pools", err)
 	}
 	byPool := map[string]truenas.PoolScrub{}
@@ -321,12 +348,16 @@ func (t *tools) getDisks(ctx context.Context, _ *sdk.CallToolRequest, _ struct{}
 	if !st.Live() {
 		return nil, out, nil
 	}
-	disks, err := t.src.Disks(ctx)
-	if err != nil {
-		return nil, out, t.healthErr("get_disks", err)
-	}
-	temps, err := t.src.DiskTemperatures(ctx)
-	if err != nil {
+	var (
+		disks []truenas.Disk
+		temps map[string]*float64
+		errs  [2]error
+	)
+	parallel(
+		func() { disks, errs[0] = t.src.Disks(ctx) },
+		func() { temps, errs[1] = t.src.DiskTemperatures(ctx) },
+	)
+	if err := firstErr(errs[:]); err != nil {
 		return nil, out, t.healthErr("get_disks", err)
 	}
 	for _, d := range disks {
@@ -502,24 +533,22 @@ func (t *tools) getSystemStatus(ctx context.Context, _ *sdk.CallToolRequest, _ s
 	if !st.Live() {
 		return nil, out, nil
 	}
-	ver, err := t.src.Version(ctx)
-	if err != nil {
-		return nil, out, t.healthErr("get_system_status", err)
-	}
-	us, err := t.src.UpdateStatus(ctx)
-	if err != nil {
-		return nil, out, t.healthErr("get_system_status", err)
-	}
-	uc, err := t.src.UpdateConfig(ctx)
-	if err != nil {
-		return nil, out, t.healthErr("get_system_status", err)
-	}
-	ri, err := t.src.RebootInfo(ctx)
-	if err != nil {
-		return nil, out, t.healthErr("get_system_status", err)
-	}
-	certs, err := t.src.Certificates(ctx)
-	if err != nil {
+	var (
+		ver   string
+		us    truenas.UpdateStatus
+		uc    truenas.UpdateConfig
+		ri    truenas.RebootInfo
+		certs []truenas.Certificate
+		errs  [5]error
+	)
+	parallel(
+		func() { ver, errs[0] = t.src.Version(ctx) },
+		func() { us, errs[1] = t.src.UpdateStatus(ctx) },
+		func() { uc, errs[2] = t.src.UpdateConfig(ctx) },
+		func() { ri, errs[3] = t.src.RebootInfo(ctx) },
+		func() { certs, errs[4] = t.src.Certificates(ctx) },
+	)
+	if err := firstErr(errs[:]); err != nil {
 		return nil, out, t.healthErr("get_system_status", err)
 	}
 	res := convSystem(ver, us, uc, ri, certs, t.now())

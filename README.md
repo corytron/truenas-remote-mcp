@@ -23,7 +23,7 @@ Most TrueNAS MCP servers run on your own computer over stdio. This one sits on t
 - **App updates:** installed apps with a new catalog version or a newer container image.
 - **App updates from Claude (optional, off by default):** `update_app` previews an update, then updates the app when you ask.
 - **Start, stop and redeploy (optional, off by default):** `control_app` starts, stops or redeploys an app you name, after a preview. It has its own flag (`TRUENAS_MCP_ENABLE_APP_CONTROL`), its own consent checkbox, and uses the same `APPS_WRITE` role as app updates. It always refuses this server's own app.
-- **App logs (optional, off by default):** `get_app_logs` reads the newest log lines of an app so Claude can say why it is failing. Secret-looking values are hidden and the total is capped, but log text does leave the NAS, so it has its own flag, its own consent checkbox and needs only `APPS_READ`.
+- **App logs (optional, off by default):** `get_app_logs` reads the newest log lines of one or more apps (up to 10 at once) so Claude can say why it is failing. Secret-looking values are hidden and the total is capped, but log text does leave the NAS, so it has its own flag, its own consent checkbox and needs only `APPS_READ`.
 - **Change feed:** `get_changes(cursor)` returns only what is new or resolved since the last call, so a scheduled assistant tells you only when something changed.
 
 And what keeps it safe:
