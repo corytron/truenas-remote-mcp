@@ -136,11 +136,12 @@ type Server struct {
 	latency time.Duration
 	roles   map[string]bool
 
-	beforeList func()
-	logins     int
-	badLogins  int
-	denied     []string // methods refused for lack of a role
-	subscribes int
+	beforeList   func()
+	logins       int
+	badLogins    int
+	denied       []string // methods refused for lack of a role
+	unsubscribes int
+	subscribes   int
 
 	jobs     map[int64]map[string]any
 	jobState string // final state of the next jobs: SUCCESS (default), FAILED or RUNNING (never ends)
@@ -656,6 +657,9 @@ func (s *Server) dispatch(c *conn, method string, params []json.RawMessage) (any
 		if strings.HasPrefix(name, "app.container_log_follow:") {
 			return s.subscribeLogs(c, name)
 		}
+		if strings.HasPrefix(name, "app.stats:") {
+			return s.subscribeStats(c, name)
+		}
 		if name != "alert.list" {
 			return nil, rpcErr(-32602, "unknown event", "EINVAL")
 		}
@@ -759,4 +763,38 @@ func cloneMap(m map[string]any) map[string]any {
 		c[k] = v
 	}
 	return c
+}
+
+// statsFields is the canned app.stats event (placeholder apps; rates are
+// per second, as TrueNAS sends them).
+var statsFields = []any{
+	map[string]any{"app_name": "nextcloud", "memory": 536870912, "cpu_usage": 3.5,
+		"blkio": map[string]any{"read": 4096, "write": 8192},
+		"networks": []any{map[string]any{"interface_name": "eth0", "rx_bytes": 1000, "tx_bytes": 500},
+			map[string]any{"interface_name": "eth1", "rx_bytes": 24, "tx_bytes": 12}}},
+	map[string]any{"app_name": "adguard", "memory": 104857600, "cpu_usage": 0.4,
+		"blkio":    map[string]any{"read": 0, "write": 1024},
+		"networks": []any{map[string]any{"interface_name": "eth0", "rx_bytes": 200, "tx_bytes": 300}}},
+}
+
+// Unsubscribes is how many core.unsubscribe calls the server has seen.
+func (s *Server) Unsubscribes() int { s.mu.Lock(); defer s.mu.Unlock(); return s.unsubscribes }
+
+// subscribeStats answers core.subscribe for an app.stats source (APPS_READ)
+// and sends the canned event after a short delay, as a collection_update
+// ADDED whose collection is the subscribed name.
+func (s *Server) subscribeStats(c *conn, name string) (any, map[string]any) {
+	s.mu.Lock()
+	ok := s.roles[RoleAppsRead]
+	s.mu.Unlock()
+	if !ok {
+		s.mu.Lock()
+		s.denied = append(s.denied, "app.stats")
+		s.mu.Unlock()
+		return nil, rpcErr(-32001, "Not authorized", "EACCES")
+	}
+	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": "collection_update",
+		"params": map[string]any{"msg": "ADDED", "collection": name, "id": "stats", "fields": statsFields}})
+	time.AfterFunc(50*time.Millisecond, func() { c.write(b) })
+	return "sub-stats", nil
 }

@@ -375,3 +375,20 @@ func (s *Store) CapacitySamples() ([]CapacitySample, error) {
 	})
 	return out, err
 }
+
+// PoolCapacity returns pool's samples dated on or after since (UTC day),
+// oldest first.
+func (s *Store) PoolCapacity(pool string, since time.Time) ([]CapacitySample, error) {
+	all, err := s.CapacitySamples()
+	if err != nil {
+		return nil, err
+	}
+	from := since.UTC().Format("2006-01-02")
+	var out []CapacitySample
+	for _, c := range all {
+		if c.Pool == pool && c.Date >= from {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}

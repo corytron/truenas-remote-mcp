@@ -1,0 +1,25 @@
+{
+  "apps": [
+    {
+      "blkio_read_bytes": 0,
+      "blkio_write_bytes": 1024,
+      "cpu_percent": 0.4,
+      "memory_bytes": 104857600,
+      "name": "adguard",
+      "net_rx_bytes_per_s": 200,
+      "net_tx_bytes_per_s": 300
+    },
+    {
+      "blkio_read_bytes": 4096,
+      "blkio_write_bytes": 8192,
+      "cpu_percent": 3.5,
+      "memory_bytes": 536870912,
+      "name": "nextcloud",
+      "net_rx_bytes_per_s": 1024,
+      "net_tx_bytes_per_s": 512
+    }
+  ],
+  "count": 2,
+  "last_sync": "2026-12-01T11:00:00Z",
+  "reachable": true
+}
