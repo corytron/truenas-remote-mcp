@@ -44,6 +44,7 @@ func run(out string) error {
 	site := &web.Site{Version: "1.0 beta 2", Host: "mcp.example.net", NAS: func() bool { return true }}
 	at := func(s string) time.Time { t, _ := time.Parse("2006-01-02 15:04", s); return t }
 	type scope struct{ Name, Text string }
+	type opt struct{ Name, Text, Field, Icon, Help string }
 	pages := []page{
 		{"setup", "login", map[string]string{"Mode": "setup", "ReturnTo": "/sessions"}, true, nil},
 		{"setup-prefilled", "login", map[string]string{"Mode": "setup", "ReturnTo": "/sessions"}, true, prefilled},
@@ -51,9 +52,12 @@ func run(out string) error {
 		{"add-passkey", "login", map[string]string{"Mode": "add", "ReturnTo": "/sessions", "CSRF": "csrf"}, true, nil},
 		{"authorize", "consent", map[string]any{
 			"Origin": "claude.ai", "Issuer": "https://mcp.example.net", "CSRF": "csrf",
-			"Scopes":     []scope{{oauth.ScopeRead, "Read TrueNAS alerts and app updates"}},
-			"AppUpdates": &scope{oauth.ScopeAppsUpdate, "Update installed apps (this can restart apps)"},
-			"Fields":     map[string]string{"client_id": "https://claude.ai/oauth/mcp-oauth-client-metadata", "state": "s"},
+			"Scopes": []scope{{oauth.ScopeRead, "Read TrueNAS alerts and app updates"}},
+			"Optional": []opt{
+				{oauth.ScopeAppsUpdate, "Update installed apps (this can restart apps)", "allow_app_updates", "i-refresh", "Lets Claude install app updates you ask for. You can revoke this any time on Connected apps."},
+				{oauth.ScopeAppsLogs, "Read app logs (log text leaves the NAS)", "allow_app_logs", "i-eye", "Lets Claude read recent log lines of your apps. Secret-looking values are hidden, but log text still leaves the NAS. You can revoke this any time on Connected apps."},
+			},
+			"Fields": map[string]string{"client_id": "https://claude.ai/oauth/mcp-oauth-client-metadata", "state": "s"},
 		}, false, nil},
 		{"connected", "sessions", map[string]any{"CSRF": "csrf", "Msg": "Revoked.",
 			"Items": []oauth.SessionInfo{

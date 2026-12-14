@@ -229,6 +229,7 @@ type chip struct {
 var chipLabels = map[string]string{
 	"truenas:read":        "Read",
 	"truenas:apps:update": "Update apps",
+	"truenas:apps:logs":   "Read app logs",
 	"offline_access":      "Stay connected",
 }
 
@@ -239,7 +240,7 @@ func scopeChips(scope string) []chip {
 		if l == "" {
 			l = sc
 		}
-		out = append(out, chip{Name: sc, Label: l, Warn: sc == "truenas:apps:update"})
+		out = append(out, chip{Name: sc, Label: l, Warn: sc == "truenas:apps:update" || sc == "truenas:apps:logs"})
 	}
 	return out
 }

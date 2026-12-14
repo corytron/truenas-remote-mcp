@@ -10,6 +10,7 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 ## Unreleased
 
 ### Added
+- `get_app_logs` reads the newest log lines of one app, for "why is it failing?". It is off unless you set `TRUENAS_MCP_ENABLE_APP_LOGS=true`, needs only the `APPS_READ` role, and has its own checkbox on the consent page (`truenas:apps:logs`), so disconnect and reconnect the connector once after enabling it. Secret-looking values are hidden and the total is capped at 64 KiB, but log text does leave the NAS. The server's own app is refused (#88).
 - Each release is published to the official MCP Registry as `io.github.corytron/truenas-remote-mcp`, so MCP directories and clients can find it (#92).
 
 ## 1.0 beta 8 (2026-12-14)

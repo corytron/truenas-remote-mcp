@@ -161,6 +161,7 @@ type Client struct {
 	buffer   []Event // events received while a resync is in flight
 	resyncng bool
 	status   Status
+	subs     map[string][]*Subscription // event-source subscriptions by name (events.go)
 }
 
 // New validates cfg and returns a Client. It does not connect; call Run.
@@ -376,6 +377,7 @@ func (c *Client) session(ctx context.Context) error {
 		c.mu.Lock()
 		c.sess++ // a setup still running for this session can no longer commit
 		c.conn = nil
+		c.endSubsLocked(ErrNotConnected)
 		for id, ch := range c.pending {
 			close(ch)
 			delete(c.pending, id)
@@ -593,7 +595,14 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn) error {
 			}
 			continue
 		}
+		if f.Method == "notify_unsubscribed" {
+			c.handleUnsubscribed(f.Params)
+			continue
+		}
 		if f.Method == "collection_update" {
+			if c.dispatchSource(f.Params) {
+				continue
+			}
 			if err := c.handleUpdate(f.Params); err != nil {
 				conn.Close(websocket.StatusPolicyViolation, "unusable alert event")
 				return err

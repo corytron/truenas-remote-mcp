@@ -42,6 +42,12 @@ type Options struct {
 	// ResponseWait is how long a call waits before returning RUNNING
 	// (default 80 s). JobPoll is the job polling interval (default 3 s).
 	UpdateTimeout, ResponseWait, JobPoll time.Duration
+	// Logs turns on get_app_logs (D32); nil means the tool is not listed.
+	// SelfApp is the server's own app name, which it refuses. LogQuiet and
+	// LogTotal are the collection limits (default 2 s and 10 s).
+	Logs               LogReader
+	SelfApp            string
+	LogQuiet, LogTotal time.Duration
 	// Now is the clock for certificate days_left (default time.Now).
 	Now func() time.Time
 }
@@ -115,6 +121,9 @@ func NewServer(o Options) *sdk.Server {
 	if o.Updater != nil {
 		instr += "update_app can update an app, only when the user asked for it (preview first). "
 	}
+	if o.Logs != nil {
+		instr += "get_app_logs reads the newest log lines of one app. "
+	}
 	s := sdk.NewServer(&sdk.Implementation{Name: "truenas-remote-mcp", Title: "TrueNAS", Version: o.Version,
 		WebsiteURL: "https://github.com/corytron/truenas-remote-mcp", Icons: serverIcons(o.Resource)}, &sdk.ServerOptions{
 		Instructions: instr + untrustedNote,
@@ -166,6 +175,16 @@ func NewServer(o Options) *sdk.Server {
 			u.poll = DefaultJobPoll
 		}
 		u.register(s)
+	}
+	if o.Logs != nil {
+		l := &logTool{r: o.Logs, log: o.Log, selfApp: o.SelfApp, quiet: o.LogQuiet, total: o.LogTotal, selfImagePfx: SelfImagePrefix}
+		if l.quiet <= 0 {
+			l.quiet = LogQuiet
+		}
+		if l.total <= 0 {
+			l.total = LogTotal
+		}
+		l.register(s)
 	}
 	return s
 }

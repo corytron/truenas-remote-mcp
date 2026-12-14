@@ -18,9 +18,9 @@ import (
 )
 
 // readMethods are the only non-write methods the client sends (design §4).
-var readMethods = []string{"alert.list", "app.query", "app.upgrade_summary", "auth.login_ex", "core.get_jobs", "core.subscribe",
+var readMethods = []string{"alert.list", "app.container_log_follow", "app.query", "app.upgrade_summary", "auth.login_ex", "core.get_jobs", "core.subscribe",
 	"certificate.query", "disk.query", "disk.temperatures", "pool.query", "pool.scrub.query", "pool.snapshottask.query",
-	"system.reboot.info", "system.version", "update.config", "update.status"}
+	"system.reboot.info", "system.version", "update.config", "update.status", "core.unsubscribe"}
 
 // TestWriteAllowlist pins the write path (D27): writeMethods is exactly
 // app.upgrade and app.pull_images, every method literal the package passes to

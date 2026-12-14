@@ -22,6 +22,7 @@ Most TrueNAS MCP servers run on your own computer over stdio. This one sits on t
 - **Alerts:** every current TrueNAS alert, with its level explained (INFO … EMERGENCY, ranked 1–7).
 - **App updates:** installed apps with a new catalog version or a newer container image.
 - **App updates from Claude (optional, off by default):** `update_app` previews an update, then updates the app when you ask.
+- **App logs (optional, off by default):** `get_app_logs` reads the newest log lines of an app so Claude can say why it is failing. Secret-looking values are hidden and the total is capped, but log text does leave the NAS, so it has its own flag, its own consent checkbox and needs only `APPS_READ`.
 - **Change feed:** `get_changes(cursor)` returns only what is new or resolved since the last call, so a scheduled assistant tells you only when something changed.
 
 And what keeps it safe:
@@ -79,7 +80,7 @@ cosign verify ghcr.io/corytron/truenas-remote-mcp@sha256:<digest> \
 
 ## Use it
 
-Turn the connector on in a chat and ask, for example, "Are there any alerts on my NAS at WARNING or above?" or "Which of my apps have updates?". The tools are `list_alerts`, `list_app_updates`, `get_changes` and the health reads `get_pools`, `get_disks`, `get_snapshot_tasks`, `get_system_status` and `list_apps`, plus `update_app` when app updates are enabled ("Update all my out-of-date apps — preview first"); see [install guide, Using it](docs/install.md#part-8-using-it). Manage connections and passkeys at `https://<your host>/sessions`.
+Turn the connector on in a chat and ask, for example, "Are there any alerts on my NAS at WARNING or above?" or "Which of my apps have updates?". The tools are `list_alerts`, `list_app_updates`, `get_changes` and the health reads `get_pools`, `get_disks`, `get_snapshot_tasks`, `get_system_status` and `list_apps`, plus `get_app_logs` when app logs are enabled and `update_app` when app updates are enabled ("Update all my out-of-date apps — preview first"); see [install guide, Using it](docs/install.md#part-8-using-it). Manage connections and passkeys at `https://<your host>/sessions`.
 
 ## Help and security
 

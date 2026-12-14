@@ -38,6 +38,7 @@ truenas-remote-mcp is a small server that runs as an app on your TrueNAS SCALE s
 
 - **Alerts:** every current TrueNAS alert (the bell icon in the TrueNAS toolbar), with its level explained in plain words.
 - **App updates:** every installed app that has a new catalog version or a newer container image.
+- **Reading app logs (optional, off by default):** with `TRUENAS_MCP_ENABLE_APP_LOGS` set to `true`, Claude can read the newest log lines of an app when you ask (Part 8). It needs no new TrueNAS role: `APPS_READ` is enough.
 - **Updating apps (optional, off by default):** with `TRUENAS_MCP_ENABLE_APP_UPDATES` set to `true`, Claude can update an out-of-date app when you ask (Part 8).
 
 It also keeps a **change feed**, so a scheduled Claude task can ask "what changed since last time?" and tell you only about new or resolved items.
@@ -271,6 +272,8 @@ services:
       TRUENAS_MCP_LOG_LEVEL: "info"
       # "true" lets Claude update apps (needs APPS_WRITE, Part 1); leave "false" otherwise
       TRUENAS_MCP_ENABLE_APP_UPDATES: "false"
+      # "true" lets Claude read recent app logs (needs only APPS_READ, no new role); leave "false" otherwise
+      TRUENAS_MCP_ENABLE_APP_LOGS: "false"
     volumes:
       # CHANGE ME: the dataset path from Part 2
       - /mnt/tank/apps/truenas-remote-mcp:/data
@@ -289,6 +292,8 @@ networks:
 | `TRUENAS_MCP_NAS_FINGERPRINT` | empty for now | Filled in Part 4. |
 | `TRUENAS_MCP_NAS_USER` | `truenas-mcp` | The user from Part 1. |
 | `TRUENAS_MCP_ENABLE_APP_UPDATES` | `false` | `true` turns on `update_app` (Part 8). Needs `APPS_WRITE` on the privilege (Part 1). The log says at start whether app updates are enabled. |
+| `TRUENAS_MCP_ENABLE_APP_LOGS` | `false` | `true` turns on `get_app_logs` (Part 8). Needs only `APPS_READ`; no new role. Log text leaves the NAS, with secret-looking values hidden. The log says at start whether app logs are enabled. |
+| `TRUENAS_MCP_SELF_APP` | empty | The name of this server's own app. `get_app_logs` always refuses an app running this server's image; set this too if you run a copy under another image. |
 | `TRUENAS_MCP_NAS_API_KEY` | the key from Part 1, Step 3 | Stored in the app's configuration, which only TrueNAS administrators can see. The server never logs it and removes it from its environment once read. |
 | `TRUENAS_MCP_TRUSTED_PROXY_HEADER`, `TRUENAS_MCP_TRUSTED_PROXY_CIDRS` | empty for now | Filled in Part 5. |
 | `volumes` | `<dataset path>:/data` | The dataset from Part 2. |
@@ -621,6 +626,7 @@ You should now see Claude call `list_alerts` or `list_app_updates` (Claude asks 
 | `list_alerts` | Every current alert that has not been dismissed in TrueNAS, highest level first, with its text, level, rank and when it first appeared. TrueNAS's combined "applications have updates" alert is included. |
 | `list_app_updates` | Every installed app with a pending update: its installed and latest version, and the kind: `version` (a new catalog version) or `image` (same version, newer container image). An app with both appears twice. |
 | `update_app` | Only with app updates on. Updates one app that has an update. Without `confirm` it returns a preview only (installed and target version, kind, and for a new version the changelog); with `confirm: true` it runs the update and returns `{name, from, to, kind, state}` with `state` `SUCCESS`, `FAILED` (with `error`), `TIMEOUT` (no result in 15 min) or `RUNNING` (still going after about 80 s; check `list_app_updates` later). One update at a time. A `version` update uses TrueNAS's app upgrade; an `image` update pulls the new images and redeploys. The app restarts. |
+| `get_app_logs` | Only with app logs on (`TRUENAS_MCP_ENABLE_APP_LOGS=true`). Reads the newest lines (`lines`: default 100, 1 to 500) of one container of a running, deploying or crashed app, for "why is this app failing?". Pass `container` (a service name) when the app has several; the error `choose_container` lists them. It waits up to 10 s (2 s of silence ends it early) and never streams. Escapes and control characters are removed, lines are cut at 2,000 characters, values after `password`, `token`, `api_key`, `authorization` and similar, and bearer tokens, show as `[redacted]`, and the total is capped at 64 KiB (`truncated: true` when older lines were dropped). The server's own app is refused (`own_app`). Needs the app-logs box on the consent page (`insufficient_scope` otherwise): disconnect and reconnect the connector once after enabling it, and tick the box. |
 | `get_changes` | What changed since the last call: new, cleared or re-levelled alerts, new or resolved updates, and the NAS becoming unreachable or reachable again. Called without a cursor it returns the current state as a starting point plus a cursor. |
 
 Alert levels are explained to Claude with a rank (§5):

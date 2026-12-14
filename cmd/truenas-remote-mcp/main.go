@@ -199,10 +199,17 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	for _, id := range cfg.ExtraClients {
 		clients = append(clients, oauth.AllowedClient{ID: id})
 	}
-	scopes := oauth.DefaultScopes
+	scopes := oauth.ScopesFor(cfg.AppUpdates, cfg.AppLogs)
 	var updater mcp.Updater
+	var logs mcp.LogReader
+	if cfg.AppLogs { // D32: get_app_logs and its scope exist only when enabled
+		logs = tn
+		log.Warn("app logs enabled: get_app_logs may read container logs (redacted, capped)", "scope", oauth.ScopeAppsLogs)
+	} else {
+		log.Info("app logs disabled (set " + config.EnvAppLogs + "=true to enable get_app_logs)")
+	}
 	if cfg.AppUpdates { // D27: update_app and its scope exist only when enabled
-		scopes, updater = oauth.AppUpdateScopes, tn
+		updater = tn
 		log.Warn("app updates enabled: update_app may call app.upgrade and app.pull_images", "scope", oauth.ScopeAppsUpdate)
 	} else {
 		log.Info("app updates disabled (set " + config.EnvAppUpdates + "=true to enable update_app)")
@@ -215,7 +222,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		return fmt.Errorf("oauth: %w", err)
 	}
 	mcpH, err := mcp.Handler(mcp.Options{Source: tn, Journal: store, Verify: as.Verify,
-		Resource: cfg.Resource(), Version: version, Log: log, Updater: updater})
+		Resource: cfg.Resource(), Version: version, Log: log, Updater: updater, Logs: logs, SelfApp: cfg.SelfApp})
 	if err != nil {
 		return fmt.Errorf("mcp: %w", err)
 	}
