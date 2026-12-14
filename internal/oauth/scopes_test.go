@@ -133,7 +133,7 @@ func TestAppLogsScope(t *testing.T) {
 	}
 
 	// Logs on, updates off: advertised, own checkbox, no update checkbox.
-	e := newEnvScopes(t, NewMemStore(), ScopesFor(false, true))
+	e := newEnvScopes(t, NewMemStore(), ScopesFor(false, true, false))
 	var prm map[string]any
 	jsonBody(t, e.get("/.well-known/oauth-protected-resource/mcp"), &prm)
 	if !slices.Contains(anyStrings(prm["scopes_supported"]), ScopeAppsLogs) || slices.Contains(anyStrings(prm["scopes_supported"]), ScopeAppsUpdate) {
@@ -175,7 +175,7 @@ func TestAppLogsScope(t *testing.T) {
 	}
 
 	// Both on: two independent unticked boxes.
-	both := newEnvScopes(t, NewMemStore(), ScopesFor(true, true))
+	both := newEnvScopes(t, NewMemStore(), ScopesFor(true, true, false))
 	both.login()
 	_, page = both.consent(both.authParams(claude))
 	if !strings.Contains(page, box) || !strings.Contains(page, upd) || strings.Contains(page, "checked") {
@@ -208,4 +208,101 @@ func TestAppLogsScope(t *testing.T) {
 	has(grant("allow_app_logs"), ScopeAppsLogs)
 	has(grant("allow_app_updates"), ScopeAppsUpdate)
 	has(grant("allow_app_logs", "allow_app_updates"), ScopeAppsLogs, ScopeAppsUpdate)
+}
+
+// App control scope (design §3.3, D32): same rules as the other optional scopes.
+func TestAppControlScope(t *testing.T) {
+	const box = `<input type="checkbox" name="allow_app_control" value="1">`
+	claude := map[string]string{"scope": ScopeRead + " " + ScopeOffline}
+
+	// Off: not advertised, refused when asked for, no checkbox, a forged tick grants nothing.
+	off := newEnv(t, NewMemStore())
+	var md map[string]any
+	jsonBody(t, off.get("/.well-known/oauth-authorization-server"), &md)
+	if slices.Contains(anyStrings(md["scopes_supported"]), ScopeAppsControl) {
+		t.Fatalf("advertised while off: %v", md["scopes_supported"])
+	}
+	off.login()
+	if r := off.get("/authorize?" + off.authParams(map[string]string{"scope": ScopeRead + " " + ScopeAppsControl}).Encode()); !strings.Contains(r.Header.Get("Location"), "error=invalid_scope") {
+		t.Fatalf("scope accepted while off: %d", r.StatusCode)
+	}
+	f, page := off.consent(off.authParams(claude))
+	if strings.Contains(page, "allow_app_control") {
+		t.Fatal("control checkbox shown while off")
+	}
+	f.Set("allow_app_control", "1")
+	if code, tok := off.exchange(off.approve(f, "approve").Query().Get("code"), nil); code != 200 || strings.Contains(tok["scope"].(string), ScopeAppsControl) {
+		t.Fatalf("forged tick while off: %d %v", code, tok)
+	}
+
+	// On alone: advertised, own unticked checkbox with its text.
+	e := newEnvScopes(t, NewMemStore(), ScopesFor(false, false, true))
+	e.login()
+	f, page = e.consent(e.authParams(claude))
+	if !strings.Contains(page, box) || strings.Contains(page, "checked") || strings.Contains(page, "allow_app_updates") ||
+		!strings.Contains(page, "Start, stop and redeploy apps") {
+		t.Fatalf("consent page: %s", page)
+	}
+	if code, tok := e.exchange(e.approve(f, "approve").Query().Get("code"), nil); code != 200 || strings.Contains(tok["scope"].(string), ScopeAppsControl) {
+		t.Fatalf("unticked: %d %v", code, tok)
+	}
+	f, _ = e.consent(e.authParams(claude))
+	f.Set("allow_app_control", "1")
+	code, tok := e.exchange(e.approve(f, "approve").Query().Get("code"), nil)
+	if code != 200 || !slices.Contains(strings.Fields(tok["scope"].(string)), ScopeAppsControl) {
+		t.Fatalf("ticked: %d %v", code, tok)
+	}
+	if ti, err := e.srv.Verify(tok["access_token"].(string)); err != nil || !slices.Contains(ti.Scopes, ScopeAppsControl) {
+		t.Fatalf("verify on: %v %v", ti.Scopes, err)
+	}
+	offSrv, err := New(Config{Issuer: e.srv.cfg.Issuer, Resource: e.srv.cfg.Resource, Store: e.store,
+		Owner: e.srv.cfg.Owner, Sessions: e.srv.cfg.Sessions})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ti, err := offSrv.Verify(tok["access_token"].(string)); err != nil || slices.Contains(ti.Scopes, ScopeAppsControl) {
+		t.Fatalf("verify while off: %v %v", ti.Scopes, err)
+	}
+	// A refresh cannot widen a read-only grant to control.
+	_, tok = e.exchange(e.getCode(map[string]string{"scope": ScopeRead}), nil)
+	if c, out := e.token(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tok["refresh_token"].(string)},
+		"client_id": {e.clientID}, "scope": {ScopeAppsControl}}); c != 400 || out["error"] != "invalid_scope" {
+		t.Fatalf("widening refresh: %d %v", c, out)
+	}
+
+	// All three on: three independent unticked boxes.
+	all := newEnvScopes(t, NewMemStore(), ScopesFor(true, true, true))
+	all.login()
+	_, page = all.consent(all.authParams(claude))
+	for _, k := range []string{"allow_app_updates", "allow_app_logs", "allow_app_control"} {
+		if !strings.Contains(page, `name="`+k+`"`) {
+			t.Fatalf("missing %s: %s", k, page)
+		}
+	}
+	if strings.Contains(page, "checked") {
+		t.Fatalf("a box is pre-ticked: %s", page)
+	}
+	grant := func(tick ...string) []string {
+		f, _ := all.consent(all.authParams(claude))
+		for _, k := range tick {
+			f.Set(k, "1")
+		}
+		code, tok := all.exchange(all.approve(f, "approve").Query().Get("code"), nil)
+		if code != 200 {
+			t.Fatalf("exchange: %d %v", code, tok)
+		}
+		return strings.Fields(tok["scope"].(string))
+	}
+	if got := grant(); len(got) != 2 {
+		t.Fatalf("none ticked: %v", got)
+	}
+	if got := grant("allow_app_control"); len(got) != 3 || !slices.Contains(got, ScopeAppsControl) {
+		t.Fatalf("control only: %v", got)
+	}
+	if got := grant("allow_app_logs", "allow_app_updates"); len(got) != 4 || slices.Contains(got, ScopeAppsControl) {
+		t.Fatalf("logs+updates: %v", got)
+	}
+	if got := grant("allow_app_logs", "allow_app_updates", "allow_app_control"); len(got) != 5 {
+		t.Fatalf("all: %v", got)
+	}
 }

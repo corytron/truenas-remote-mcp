@@ -85,7 +85,7 @@ type updater struct {
 	timeout      time.Duration
 	responseWait time.Duration
 	poll         time.Duration
-	busy         sync.Mutex
+	busy         *sync.Mutex // shared with control_app: one write at a time
 }
 
 const updateDescription = "Update one installed TrueNAS app that has an update available. " +

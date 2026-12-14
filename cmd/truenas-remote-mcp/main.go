@@ -199,7 +199,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	for _, id := range cfg.ExtraClients {
 		clients = append(clients, oauth.AllowedClient{ID: id})
 	}
-	scopes := oauth.ScopesFor(cfg.AppUpdates, cfg.AppLogs)
+	scopes := oauth.ScopesFor(cfg.AppUpdates, cfg.AppLogs, cfg.AppControl)
 	var updater mcp.Updater
 	var logs mcp.LogReader
 	if cfg.AppLogs { // D32: get_app_logs and its scope exist only when enabled
@@ -207,6 +207,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		log.Warn("app logs enabled: get_app_logs may read container logs (redacted, capped)", "scope", oauth.ScopeAppsLogs)
 	} else {
 		log.Info("app logs disabled (set " + config.EnvAppLogs + "=true to enable get_app_logs)")
+	}
+	var control mcp.Controller
+	if cfg.AppControl { // D32: control_app and its scope exist only when enabled
+		control = tn
+		log.Warn("app control enabled: control_app may call app.start, app.stop and app.redeploy", "scope", oauth.ScopeAppsControl)
+	} else {
+		log.Info("app control disabled (set " + config.EnvAppControl + "=true to enable control_app)")
 	}
 	if cfg.AppUpdates { // D27: update_app and its scope exist only when enabled
 		updater = tn
@@ -222,7 +229,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		return fmt.Errorf("oauth: %w", err)
 	}
 	mcpH, err := mcp.Handler(mcp.Options{Source: tn, Journal: store, Capacity: store, Verify: as.Verify,
-		Resource: cfg.Resource(), Version: version, Log: log, Updater: updater, Logs: logs, SelfApp: cfg.SelfApp})
+		Resource: cfg.Resource(), Version: version, Log: log, Updater: updater, Logs: logs, Control: control, SelfApp: cfg.SelfApp})
 	if err != nil {
 		return fmt.Errorf("mcp: %w", err)
 	}

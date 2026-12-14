@@ -39,6 +39,7 @@ truenas-remote-mcp is a small server that runs as an app on your TrueNAS SCALE s
 - **Alerts:** every current TrueNAS alert (the bell icon in the TrueNAS toolbar), with its level explained in plain words.
 - **App updates:** every installed app that has a new catalog version or a newer container image.
 - **Reading app logs (optional, off by default):** with `TRUENAS_MCP_ENABLE_APP_LOGS` set to `true`, Claude can read the newest log lines of an app when you ask (Part 8). It needs no new TrueNAS role: `APPS_READ` is enough.
+- **Starting, stopping and redeploying apps (optional, off by default):** with `TRUENAS_MCP_ENABLE_APP_CONTROL` set to `true`, Claude can start, stop or redeploy an app you name, after showing a preview (Part 8). It needs the `APPS_WRITE` role, the same one app updates need.
 - **Updating apps (optional, off by default):** with `TRUENAS_MCP_ENABLE_APP_UPDATES` set to `true`, Claude can update an out-of-date app when you ask (Part 8).
 
 It also keeps a **change feed**, so a scheduled Claude task can ask "what changed since last time?" and tell you only about new or resolved items.
@@ -100,6 +101,7 @@ First decide whether Claude may **update apps** (Part 8, `update_app`):
 
 - **No (read only):** the core roles are `ALERT_LIST_READ` and `APPS_READ`.
 - **Yes:** the core roles are `ALERT_LIST_READ` and `APPS_WRITE`, and in Part 3 you set `TRUENAS_MCP_ENABLE_APP_UPDATES` to `true`.
+- **Starting, stopping and redeploying apps** (`control_app`, Part 8) needs no new role: it uses the same `APPS_WRITE`. If you leave app updates off but turn app control on, the privilege still needs `APPS_WRITE` instead of `APPS_READ`, with the same warning below.
 
 Then decide whether Claude may also read **health** (pools, disks, snapshot tasks, system status). We recommend these seven read-only roles: `POOL_READ`, `DISK_READ`, `REPORTING_READ`, `SNAPSHOT_TASK_READ`, `SYSTEM_UPDATE_READ`, `SYSTEM_GENERAL_READ` and `CERTIFICATE_READ`. Each is optional: leave one out and only the tool that needs it (`get_pools`, `get_disks`, `get_snapshot_tasks` or `get_system_status`) answers "add the role to the service account's privilege". `list_apps` and `get_app_stats` need only `APPS_READ`.
 
@@ -274,6 +276,10 @@ services:
       TRUENAS_MCP_ENABLE_APP_UPDATES: "false"
       # "true" lets Claude read recent app logs (needs only APPS_READ, no new role); leave "false" otherwise
       TRUENAS_MCP_ENABLE_APP_LOGS: "false"
+      # "true" lets Claude start, stop and redeploy apps (needs APPS_WRITE, no new role); leave "false" otherwise
+      TRUENAS_MCP_ENABLE_APP_CONTROL: "false"
+      # The name of this server's own app; control_app and get_app_logs always refuse it
+      TRUENAS_MCP_SELF_APP: ""
     volumes:
       # CHANGE ME: the dataset path from Part 2
       - /mnt/tank/apps/truenas-remote-mcp:/data
@@ -293,7 +299,8 @@ networks:
 | `TRUENAS_MCP_NAS_USER` | `truenas-mcp` | The user from Part 1. |
 | `TRUENAS_MCP_ENABLE_APP_UPDATES` | `false` | `true` turns on `update_app` (Part 8). Needs `APPS_WRITE` on the privilege (Part 1). The log says at start whether app updates are enabled. |
 | `TRUENAS_MCP_ENABLE_APP_LOGS` | `false` | `true` turns on `get_app_logs` (Part 8). Needs only `APPS_READ`; no new role. Log text leaves the NAS, with secret-looking values hidden. The log says at start whether app logs are enabled. |
-| `TRUENAS_MCP_SELF_APP` | empty | The name of this server's own app. `get_app_logs` always refuses an app running this server's image; set this too if you run a copy under another image. |
+| `TRUENAS_MCP_ENABLE_APP_CONTROL` | `false` | `true` turns on `control_app` (Part 8). Needs `APPS_WRITE` (the role app updates use); no new role. The log says at start whether app control is enabled. |
+| `TRUENAS_MCP_SELF_APP` | empty | The name of this server's own app. `get_app_logs` and `control_app` always refuse an app running this server's image. **Set this when you enable app control:** a stopped app has no container, so without it the server cannot recognise its own stopped app. Set it also if you run a copy under another image. |
 | `TRUENAS_MCP_NAS_API_KEY` | the key from Part 1, Step 3 | Stored in the app's configuration, which only TrueNAS administrators can see. The server never logs it and removes it from its environment once read. |
 | `TRUENAS_MCP_TRUSTED_PROXY_HEADER`, `TRUENAS_MCP_TRUSTED_PROXY_CIDRS` | empty for now | Filled in Part 5. |
 | `volumes` | `<dataset path>:/data` | The dataset from Part 2. |
@@ -627,6 +634,7 @@ You should now see Claude call `list_alerts` or `list_app_updates` (Claude asks 
 | `list_app_updates` | Every installed app with a pending update: its installed and latest version, and the kind: `version` (a new catalog version) or `image` (same version, newer container image). An app with both appears twice. |
 | `update_app` | Only with app updates on. Updates one app that has an update. Without `confirm` it returns a preview only (installed and target version, kind, and for a new version the changelog); with `confirm: true` it runs the update and returns `{name, from, to, kind, state}` with `state` `SUCCESS`, `FAILED` (with `error`), `TIMEOUT` (no result in 15 min) or `RUNNING` (still going after about 80 s; check `list_app_updates` later). One update at a time. A `version` update uses TrueNAS's app upgrade; an `image` update pulls the new images and redeploys. The app restarts. |
 | `get_app_logs` | Only with app logs on (`TRUENAS_MCP_ENABLE_APP_LOGS=true`). Reads the newest lines (`lines`: default 100, 1 to 500) of one container of a running, deploying or crashed app, for "why is this app failing?". Pass `container` (a service name) when the app has several; the error `choose_container` lists them. It waits up to 10 s (2 s of silence ends it early) and never streams. Escapes and control characters are removed, lines are cut at 2,000 characters, values after `password`, `token`, `api_key`, `authorization` and similar, and bearer tokens, show as `[redacted]`, and the total is capped at 64 KiB (`truncated: true` when older lines were dropped). The server's own app is refused (`own_app`). Needs the app-logs box on the consent page (`insufficient_scope` otherwise): disconnect and reconnect the connector once after enabling it, and tick the box. |
+| `control_app` | Only with app control on (`TRUENAS_MCP_ENABLE_APP_CONTROL=true`). Starts, stops or redeploys one app (`action`: `start`, `stop` or `redeploy`). Without `confirm` it returns a preview only (the app's current state); with `confirm: true` it runs the job and waits up to 10 minutes (it answers `state: RUNNING` after about 80 s if the job is still going). `start` needs the app `STOPPED` or `CRASHED`; `stop` needs `RUNNING`, `DEPLOYING` or `CRASHED`; `redeploy` works in any state but `STOPPING`; otherwise the error is `wrong_state`, naming the current state. The server's own app is refused (`own_app`), and one write runs at a time, shared with `update_app` (`busy`). Needs the app-control box on the consent page (`insufficient_scope` otherwise): disconnect and reconnect the connector once after enabling it, and tick the box. Claude is told to act only on an app you named in the conversation. |
 | `get_changes` | What changed since the last call: new, cleared or re-levelled alerts, new or resolved updates, and the NAS becoming unreachable or reachable again. Called without a cursor it returns the current state as a starting point plus a cursor. |
 
 Alert levels are explained to Claude with a rank (§5):
@@ -802,6 +810,9 @@ Start with the app's log ([Reading the app's log](#reading-the-apps-log)). If th
 | Claude | `update_app` is not offered | App updates are off. Set `TRUENAS_MCP_ENABLE_APP_UPDATES` to `true` (Part 3) and restart; the log then says `app updates enabled`. |
 | Claude, `update_app` | `insufficient_scope` | The connection was approved before app updates were on. Disconnect and reconnect the connector in claude.ai (Part 7). |
 | Claude, `update_app` | `state: FAILED`, error mentions not authorized | The privilege has `APPS_READ`, not `APPS_WRITE`. Edit the privilege's roles (Part 1, Step 2), or turn app updates off. |
+| Claude, `control_app` | `insufficient_scope` | The connection was approved before app control was on, or the box was not ticked. Disconnect and reconnect the connector (Part 7) and tick "Start, stop and redeploy apps". |
+| Claude, `control_app` | `own_app` or `wrong_state` | `own_app`: Claude tried this server's own app, which is always refused. `wrong_state`: the app's state does not suit the action (for example start on a running app); the message names the state. |
+| Claude, `control_app` | `state: FAILED`, "refused to start" | The privilege has `APPS_READ`, not `APPS_WRITE`. Edit the privilege's roles (Part 1, Step 2), or turn app control off. |
 | Claude, `update_app` | `busy` | Another update is still running (it can take several minutes). Wait and try again; check the log for `app update finished`. |
 | Claude, `update_app` | `state: RUNNING` | The update was still going when Claude's call returned. It continues on the NAS; ask Claude to check `list_app_updates` in a few minutes. |
 | Log, ERROR | `get_changes: journal read failed` | The change feed could not be read from the dataset; as for database errors above. |
@@ -831,7 +842,7 @@ Start with the app's log ([Reading the app's log](#reading-the-apps-log)). If th
 
 ## 14. Limits
 
-- **Reads, plus app updates if you turn them on.** No dismissing alerts, no starting, stopping, installing or deleting apps, no shell (§1). The only change it can make is updating an app with `update_app` (D27).
+- **Reads, plus app updates and app control if you turn them on.** No dismissing alerts, no installing or deleting apps, no shell (§1). The only changes it can make are updating an app with `update_app` (D27), and starting, stopping or redeploying one with `control_app` (D32), never this server's own app.
 - **One owner, one NAS.** No multiple users or systems.
 - **Two kinds of data:** alerts and app updates. Pools, disks, shares and snapshots are visible only as far as TrueNAS raises alerts about them.
 - **TrueNAS SCALE 25.10 or later.** Older versions and TrueNAS CORE are not supported.

@@ -142,10 +142,11 @@ func (e *graceEntry) zero() {
 
 // Scopes (design §3.3).
 const (
-	ScopeRead       = "truenas:read"
-	ScopeAppsUpdate = "truenas:apps:update" // only when app updates are enabled (D27)
-	ScopeAppsLogs   = "truenas:apps:logs"   // only when app logs are enabled (D32)
-	ScopeOffline    = "offline_access"
+	ScopeRead        = "truenas:read"
+	ScopeAppsUpdate  = "truenas:apps:update"  // only when app updates are enabled (D27)
+	ScopeAppsLogs    = "truenas:apps:logs"    // only when app logs are enabled (D32)
+	ScopeAppsControl = "truenas:apps:control" // only when app control is enabled (D32)
+	ScopeOffline     = "offline_access"
 )
 
 // DefaultScopes are advertised when Config.Scopes is empty.
@@ -155,13 +156,16 @@ var DefaultScopes = []string{ScopeRead, ScopeOffline}
 var AppUpdateScopes = []string{ScopeRead, ScopeAppsUpdate, ScopeOffline}
 
 // ScopesFor returns the scopes to advertise for the enabled optional features.
-func ScopesFor(appUpdates, appLogs bool) []string {
+func ScopesFor(appUpdates, appLogs, appControl bool) []string {
 	out := []string{ScopeRead}
 	if appUpdates {
 		out = append(out, ScopeAppsUpdate)
 	}
 	if appLogs {
 		out = append(out, ScopeAppsLogs)
+	}
+	if appControl {
+		out = append(out, ScopeAppsControl)
 	}
 	return append(out, ScopeOffline)
 }
@@ -180,6 +184,7 @@ type optionalScope struct {
 var optionalScopes = []optionalScope{
 	{ScopeAppsUpdate, "allow_app_updates", "i-refresh", "Lets Claude install app updates you ask for. You can revoke this any time on Connected apps."},
 	{ScopeAppsLogs, "allow_app_logs", "i-eye", "Lets Claude read recent log lines of your apps. Secret-looking values are hidden, but log text still leaves the NAS. You can revoke this any time on Connected apps."},
+	{ScopeAppsControl, "allow_app_control", "i-server", "Lets Claude start, stop and redeploy an app you ask for, which can interrupt it. It cannot touch this connector's own app. You can revoke this any time on Connected apps."},
 }
 
 func isOptionalScope(sc string) bool {
@@ -188,10 +193,11 @@ func isOptionalScope(sc string) bool {
 
 // scopeText is the consent page's plain-language line for each scope.
 var scopeText = map[string]string{
-	ScopeRead:       "Read TrueNAS alerts and app updates",
-	ScopeAppsUpdate: "Update installed apps (this can restart apps)",
-	ScopeAppsLogs:   "Read app logs (log text leaves the NAS)",
-	ScopeOffline:    "Stay connected (refresh tokens)",
+	ScopeRead:        "Read TrueNAS alerts and app updates",
+	ScopeAppsUpdate:  "Update installed apps (this can restart apps)",
+	ScopeAppsLogs:    "Read app logs (log text leaves the NAS)",
+	ScopeAppsControl: "Start, stop and redeploy apps",
+	ScopeOffline:     "Stay connected (refresh tokens)",
 }
 
 // New validates cfg and returns a Server.

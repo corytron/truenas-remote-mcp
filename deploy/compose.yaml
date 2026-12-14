@@ -37,6 +37,8 @@ services:
       TRUENAS_MCP_ENABLE_APP_UPDATES: ${TRUENAS_MCP_ENABLE_APP_UPDATES:-false}
       # "true" turns on get_app_logs (needs only APPS_READ; D32). Off by default.
       TRUENAS_MCP_ENABLE_APP_LOGS: ${TRUENAS_MCP_ENABLE_APP_LOGS:-false}
+      # "true" turns on control_app: start, stop, redeploy (needs APPS_WRITE; D32). Off by default.
+      TRUENAS_MCP_ENABLE_APP_CONTROL: ${TRUENAS_MCP_ENABLE_APP_CONTROL:-false}
       TRUENAS_MCP_SELF_APP: ${TRUENAS_MCP_SELF_APP:-}
     volumes:
       - ${TRUENAS_MCP_DATA_PATH}:/data

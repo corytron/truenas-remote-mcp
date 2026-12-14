@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // readMethods are the only non-write methods the client sends (design §4).
@@ -23,10 +24,11 @@ var readMethods = []string{"alert.list", "app.container_log_follow", "app.query"
 	"system.reboot.info", "system.version", "update.config", "update.status", "core.unsubscribe"}
 
 // TestWriteAllowlist pins the write path (D27): writeMethods is exactly
-// app.upgrade and app.pull_images, every method literal the package passes to
+// app.upgrade, app.pull_images and the control_app trio (app.start, app.stop,
+// app.redeploy), every method literal the package passes to
 // call/callOn is a known read, and callWrite gets only allowlisted ones.
 func TestWriteAllowlist(t *testing.T) {
-	if got := slices.Sorted(maps.Keys(writeMethods)); !slices.Equal(got, []string{"app.pull_images", "app.upgrade"}) {
+	if got := slices.Sorted(maps.Keys(writeMethods)); !slices.Equal(got, []string{"app.pull_images", "app.redeploy", "app.start", "app.stop", "app.upgrade"}) {
 		t.Fatalf("writeMethods = %v", got)
 	}
 	fset := token.NewFileSet()
@@ -74,7 +76,7 @@ func TestWriteAllowlist(t *testing.T) {
 			return true
 		})
 	}
-	for _, w := range []string{"callWrite app.upgrade", "callWrite app.pull_images"} {
+	for _, w := range []string{"callWrite app.upgrade", "callWrite app.pull_images", "callWrite app.start", "callWrite app.stop", "callWrite app.redeploy"} {
 		if !seen[w] {
 			t.Errorf("expected %s", w)
 		}
@@ -92,9 +94,12 @@ func TestStatsSource(t *testing.T) {
 var methodRE = regexp.MustCompile(`^[a-z_]+\.[a-z_.]+$`)
 
 // TestNoOtherAppWrites greps the whole module (outside tests and the
-// contract tools) for app methods the server must never call.
+// contract tools) for app methods the server must never call. The control
+// trio (app.start, app.stop, app.redeploy) may appear only in write.go,
+// where callWrite guards them.
 func TestNoOtherAppWrites(t *testing.T) {
-	banned := regexp.MustCompile(`"app\.(create|delete|update|stop|start|rollback|redeploy)"`)
+	bannedAll := regexp.MustCompile(`"app\.(create|delete|update|stop|start|rollback|redeploy)"`)
+	bannedExceptControl := regexp.MustCompile(`"app\.(create|delete|update|rollback)"`)
 	root := "../.."
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -110,6 +115,10 @@ func TestNoOtherAppWrites(t *testing.T) {
 		if err != nil {
 			return err
 		}
+		banned := bannedAll
+		if filepath.ToSlash(p) == "../../internal/truenas/write.go" {
+			banned = bannedExceptControl
+		}
 		if m := banned.Find(b); m != nil {
 			t.Errorf("%s mentions %s", p, m)
 		}
@@ -122,14 +131,25 @@ func TestNoOtherAppWrites(t *testing.T) {
 
 func TestCallWriteRefuses(t *testing.T) {
 	c := &Client{pending: map[int64]chan frame{}}
-	for _, m := range []string{"app.create", "app.delete", "app.update", "app.stop", "app.start", "app.rollback", "system.reboot", "app.query"} {
+	for _, m := range []string{"app.create", "app.delete", "app.update", "app.rollback", "app.config", "app.get_instance", "system.reboot", "app.query"} {
 		if err := c.callWrite(context.Background(), m, nil, nil); !errors.Is(err, ErrWriteRefused) {
 			t.Errorf("callWrite(%q) = %v, want ErrWriteRefused", m, err)
 		}
 	}
 	// An allowlisted method gets past the check (and fails only for want of a connection).
-	if err := c.callWrite(context.Background(), "app.upgrade", nil, nil); !errors.Is(err, ErrNotConnected) {
-		t.Errorf("callWrite(app.upgrade) = %v, want ErrNotConnected", err)
+	for _, m := range []string{"app.upgrade", "app.pull_images", "app.start", "app.stop", "app.redeploy"} {
+		if err := c.callWrite(context.Background(), m, nil, nil); !errors.Is(err, ErrNotConnected) {
+			t.Errorf("callWrite(%s) = %v, want ErrNotConnected", m, err)
+		}
+	}
+	// StartControl takes only the three actions.
+	for _, a := range []string{"create", "delete", "update", "rollback", ""} {
+		if _, err := c.StartControl(context.Background(), a, "nextcloud"); !errors.Is(err, ErrWriteRefused) {
+			t.Errorf("StartControl(%q) = %v, want ErrWriteRefused", a, err)
+		}
+	}
+	if _, err := c.FindControlJob(context.Background(), "delete", "nextcloud", time.Now(), time.Second); !errors.Is(err, ErrWriteRefused) {
+		t.Errorf("FindControlJob(delete) = %v", err)
 	}
 }
 
@@ -139,7 +159,7 @@ func TestNeverSelectOrCall(t *testing.T) {
 	forbidden := map[string]bool{
 		"serial": true, "identifier": true, "passwd": true, // disk.query
 		"privatekey": true, "certificate": true, "csr": true, // certificate.query
-		"app.config": true, "system.info": true, "boot.get_state": true, "mail.send": true,
+		"app.config": true, "app.get_instance": true, "system.info": true, "boot.get_state": true, "mail.send": true,
 	}
 	fset := token.NewFileSet()
 	files, _ := filepath.Glob("*.go")

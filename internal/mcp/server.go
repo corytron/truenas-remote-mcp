@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/corytron/truenas-remote-mcp/internal/oauth"
@@ -50,6 +51,12 @@ type Options struct {
 	Logs               LogReader
 	SelfApp            string
 	LogQuiet, LogTotal time.Duration
+	// Control turns on control_app (D32); nil means the tool is not listed.
+	// ControlTimeout bounds the wait for its job (default 10 min); the
+	// response wait and job poll are shared with Updater's. It shares one
+	// write lock with update_app and refuses SelfApp.
+	Control        Controller
+	ControlTimeout time.Duration
 	// Now is the clock for certificate days_left (default time.Now).
 	Now func() time.Time
 }
@@ -123,6 +130,9 @@ func NewServer(o Options) *sdk.Server {
 	if o.Updater != nil {
 		instr += "update_app can update an app, only when the user asked for it (preview first). "
 	}
+	if o.Control != nil {
+		instr += "control_app can start, stop or redeploy an app, only when the user asked for it (preview first). "
+	}
 	if o.Logs != nil {
 		instr += "get_app_logs reads the newest log lines of one app. "
 	}
@@ -165,8 +175,9 @@ func NewServer(o Options) *sdk.Server {
 		Annotations: ro("Get changes"),
 	}, t.getChanges)
 	t.registerHealth(s, ro)
+	var writeLock sync.Mutex // update_app and control_app: one write at a time
 	if o.Updater != nil {
-		u := &updater{u: o.Updater, src: o.Source, log: o.Log, timeout: o.UpdateTimeout, responseWait: o.ResponseWait, poll: o.JobPoll}
+		u := &updater{busy: &writeLock, u: o.Updater, src: o.Source, log: o.Log, timeout: o.UpdateTimeout, responseWait: o.ResponseWait, poll: o.JobPoll}
 		if u.timeout <= 0 {
 			u.timeout = DefaultUpdateTimeout
 		}
@@ -177,6 +188,20 @@ func NewServer(o Options) *sdk.Server {
 			u.poll = DefaultJobPoll
 		}
 		u.register(s)
+	}
+	if o.Control != nil {
+		c := &controlTool{c: o.Control, log: o.Log, selfApp: o.SelfApp, busy: &writeLock,
+			timeout: o.ControlTimeout, responseWait: o.ResponseWait, poll: o.JobPoll}
+		if c.timeout <= 0 {
+			c.timeout = DefaultControlTimeout
+		}
+		if c.responseWait <= 0 {
+			c.responseWait = DefaultResponseWait
+		}
+		if c.poll <= 0 {
+			c.poll = DefaultJobPoll
+		}
+		c.register(s)
 	}
 	if o.Logs != nil {
 		l := &logTool{r: o.Logs, log: o.Log, selfApp: o.SelfApp, quiet: o.LogQuiet, total: o.LogTotal, selfImagePfx: SelfImagePrefix}
