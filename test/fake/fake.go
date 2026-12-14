@@ -43,6 +43,50 @@ var methodRole = map[string]string{
 	"app.upgrade":         RoleAppsWrite,
 	"app.pull_images":     RoleAppsWrite,
 	"core.get_jobs":       "",
+
+	// Health reads (D30).
+	"pool.query":              "POOL_READ",
+	"pool.scrub.query":        "POOL_READ",
+	"disk.query":              "DISK_READ",
+	"disk.temperatures":       "REPORTING_READ",
+	"pool.snapshottask.query": "SNAPSHOT_TASK_READ",
+	"update.status":           "SYSTEM_UPDATE_READ",
+	"update.config":           "SYSTEM_UPDATE_READ",
+	"system.reboot.info":      "SYSTEM_GENERAL_READ",
+	"system.version":          "",
+	"certificate.query":       "CERTIFICATE_READ",
+}
+
+// healthReply is the canned answer of each health read (placeholder data).
+func healthReply(method string) (any, bool) {
+	switch method {
+	case "pool.query":
+		return []any{map[string]any{"name": "tank", "status": "ONLINE", "healthy": true, "status_code": "OK",
+			"size": 1000, "allocated": 250, "free": 750, "fragmentation": "3", "scan": nil,
+			"topology": map[string]any{"data": []any{map[string]any{"name": "mirror-0", "status": "ONLINE",
+				"children": []any{map[string]any{"name": "g1", "disk": "sda", "status": "ONLINE", "children": []any{},
+					"stats": map[string]any{"read_errors": 0, "write_errors": 0, "checksum_errors": 0}}}}}}}}, true
+	case "pool.scrub.query":
+		return []any{map[string]any{"pool_name": "tank", "enabled": true, "threshold": 35,
+			"schedule": map[string]any{"minute": "00", "hour": "00", "dom": "*", "month": "*", "dow": "7"}}}, true
+	case "disk.query":
+		return []any{map[string]any{"name": "sda", "model": "Example Disk", "size": 4000000000000, "type": "HDD", "rotationrate": 7200, "pool": "tank"}}, true
+	case "disk.temperatures":
+		return map[string]any{"sda": 31.0}, true
+	case "pool.snapshottask.query":
+		return []any{}, true
+	case "update.status":
+		return map[string]any{"code": "NORMAL", "status": map[string]any{"current_version": map[string]any{"train": "TrueNAS-SCALE-Goldeye"}, "new_version": nil}, "error": nil}, true
+	case "update.config":
+		return map[string]any{"autocheck": true}, true
+	case "system.reboot.info":
+		return map[string]any{"reboot_required_reasons": []any{}}, true
+	case "system.version":
+		return "TrueNAS-25.10.8", true
+	case "certificate.query":
+		return []any{map[string]any{"name": "default", "common": "localhost", "until": "Tue Jan 19 13:07:45 2027", "expired": false}}, true
+	}
+	return nil, false
 }
 
 // Call is one recorded write (app.upgrade or app.pull_images).
@@ -604,6 +648,9 @@ func (s *Server) dispatch(c *conn, method string, params []json.RawMessage) (any
 	if role != "" && !s.roles[role] {
 		s.denied = append(s.denied, method)
 		return nil, rpcErr(-32001, "Not authorized", "EACCES")
+	}
+	if v, ok := healthReply(method); ok {
+		return v, nil
 	}
 	switch method {
 	case "alert.list":

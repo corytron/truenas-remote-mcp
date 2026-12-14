@@ -1,0 +1,14 @@
+{
+  "certificates": [],
+  "count": 0,
+  "last_sync": "2026-12-01T10:00:00Z",
+  "reachable": false,
+  "reboot_reasons": [],
+  "reboot_required": false,
+  "update": {
+    "auto_check": false,
+    "available": false,
+    "status": ""
+  },
+  "version": ""
+}

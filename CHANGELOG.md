@@ -9,6 +9,9 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ## Unreleased
 
+### Added
+- Claude can now check the health of your NAS: pools (capacity, device errors, last scrub), disks (model, size, temperature), snapshot tasks, system status (version, update available, reboot needed, certificate expiry) and installed apps (`get_pools`, `get_disks`, `get_snapshot_tasks`, `get_system_status`, `list_apps`). They are read-only and need seven optional read roles on the service account's privilege (Part 1 of the install guide); without a role only the tool that needs it says which one to add (#63).
+
 ## 1.0 beta 3 (2026-12-13)
 
 Claude can now update your out-of-date apps when you turn it on, the sign-in and approval pages have a new look with a setup QR in the log, and updates from this version on are checked to keep your passkey and connections.

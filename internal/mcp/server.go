@@ -41,6 +41,8 @@ type Options struct {
 	// ResponseWait is how long a call waits before returning RUNNING
 	// (default 80 s). JobPoll is the job polling interval (default 3 s).
 	UpdateTimeout, ResponseWait, JobPoll time.Duration
+	// Now is the clock for certificate days_left (default time.Now).
+	Now func() time.Time
 }
 
 // MetadataURLFor derives the protected-resource metadata URL for resource:
@@ -104,8 +106,11 @@ func NewServer(o Options) *sdk.Server {
 	if o.Log == nil {
 		o.Log = slog.Default()
 	}
-	t := &tools{src: o.Source, j: o.Journal, log: o.Log, pageSize: o.PageSize}
-	instr := "View of one TrueNAS SCALE system: alerts, app updates and a change feed. "
+	t := &tools{src: o.Source, j: o.Journal, log: o.Log, pageSize: o.PageSize, now: o.Now}
+	if t.now == nil {
+		t.now = time.Now
+	}
+	instr := "View of one TrueNAS SCALE system: alerts, app updates, a change feed, and pool, disk, snapshot, system and app health. "
 	if o.Updater != nil {
 		instr += "update_app can update an app, only when the user asked for it (preview first). "
 	}
@@ -141,6 +146,7 @@ func NewServer(o Options) *sdk.Server {
 			"Alert level scale (level_rank):\n" + levelTable() + untrustedNote,
 		Annotations: ro("Get changes"),
 	}, t.getChanges)
+	t.registerHealth(s, ro)
 	if o.Updater != nil {
 		u := &updater{u: o.Updater, src: o.Source, log: o.Log, timeout: o.UpdateTimeout, responseWait: o.ResponseWait, poll: o.JobPoll}
 		if u.timeout <= 0 {

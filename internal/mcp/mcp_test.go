@@ -40,6 +40,7 @@ type stubSource struct {
 	apps    []truenas.App
 	appsErr error
 	st      truenas.State
+	health  stubHealth
 }
 
 func (s *stubSource) Snapshot() ([]truenas.Alert, uint64, truenas.State) { return s.alerts, 1, s.st }
@@ -353,11 +354,11 @@ func TestToolList(t *testing.T) {
 			t.Errorf("%s has no output schema", tl.Name)
 		}
 	}
-	if strings.Join(names, ",") != "get_changes,list_alerts,list_app_updates" {
+	if strings.Join(names, ",") != "get_changes,get_disks,get_pools,get_snapshot_tasks,get_system_status,list_alerts,list_app_updates,list_apps" {
 		t.Fatalf("tools = %v", names)
 	}
 	for _, tl := range res.Tools {
-		if tl.Name != "list_app_updates" && !strings.Contains(tl.Description, "EMERGENCY: The system is unusable") {
+		if (tl.Name == "list_alerts" || tl.Name == "get_changes") && !strings.Contains(tl.Description, "EMERGENCY: The system is unusable") {
 			t.Errorf("%s description lacks the level table", tl.Name)
 		}
 	}

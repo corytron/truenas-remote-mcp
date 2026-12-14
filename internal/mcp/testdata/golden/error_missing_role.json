@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "missing_role",
+    "message": "TrueNAS refused pool.query: add the POOL_READ role to the service account's privilege"
+  }
+}

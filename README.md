@@ -26,7 +26,7 @@ Most TrueNAS MCP servers run on your own computer over stdio. This one sits on t
 
 And what keeps it safe:
 
-- **Narrow access.** The TrueNAS user `truenas-mcp` has a privilege with only `ALERT_LIST_READ` and `APPS_READ`, or `APPS_WRITE` if you enable app updates. No shell, alert, start/stop, install or delete tools.
+- **Narrow access.** The TrueNAS user `truenas-mcp` has a privilege with only `ALERT_LIST_READ` and `APPS_READ` (or `APPS_WRITE` if you enable app updates), plus seven optional read roles for the health tools; never Readonly Admin. No shell, alert, start/stop, install or delete tools.
 - **App updates are opt-in and guarded:** off unless `TRUENAS_MCP_ENABLE_APP_UPDATES=true`; a separate OAuth scope you approve on the consent page; a preview before every update; only `app.upgrade` and `app.pull_images` are ever called; one update at a time, each logged. **Honest risk:** TrueNAS has no role narrower than `APPS_WRITE`, which also allows creating apps, so a stolen key would mean full control of the NAS (D27).
 - **You sign in with a passkey;** no passwords. Claude gets short-lived tokens you can revoke on a `/sessions` page.
 - **The API paths answer only Anthropic's published addresses** at the edge.
@@ -58,7 +58,7 @@ Reads only, plus app updates if you enable them; one owner, one NAS. Full list: 
 
 Follow **[docs/install.md](docs/install.md)**. In short:
 
-1. In TrueNAS, create a user `truenas-mcp` with no password, a privilege with only `ALERT_LIST_READ` + `APPS_READ` (or `APPS_WRITE` for app updates), and an API key for it.
+1. In TrueNAS, create a user `truenas-mcp` with no password, a privilege with `ALERT_LIST_READ` + `APPS_READ` (or `APPS_WRITE` for app updates) and, optionally, the seven health read roles, and an API key for it.
 2. Create a dataset with the **Apps** preset.
 3. **Apps > Discover Apps > Custom App ⋮ > Install via YAML**: paste the guide's YAML with your image digest, addresses and key.
 4. Read the NAS certificate fingerprint from the app's log, check it in your browser, paste it in.
@@ -79,7 +79,7 @@ cosign verify ghcr.io/corytron/truenas-remote-mcp@sha256:<digest> \
 
 ## Use it
 
-Turn the connector on in a chat and ask, for example, "Are there any alerts on my NAS at WARNING or above?" or "Which of my apps have updates?". The tools are `list_alerts`, `list_app_updates` and `get_changes`, plus `update_app` when app updates are enabled ("Update all my out-of-date apps — preview first"); see [install guide, Using it](docs/install.md#part-8-using-it). Manage connections and passkeys at `https://<your host>/sessions`.
+Turn the connector on in a chat and ask, for example, "Are there any alerts on my NAS at WARNING or above?" or "Which of my apps have updates?". The tools are `list_alerts`, `list_app_updates`, `get_changes` and the health reads `get_pools`, `get_disks`, `get_snapshot_tasks`, `get_system_status` and `list_apps`, plus `update_app` when app updates are enabled ("Update all my out-of-date apps — preview first"); see [install guide, Using it](docs/install.md#part-8-using-it). Manage connections and passkeys at `https://<your host>/sessions`.
 
 ## Help and security
 

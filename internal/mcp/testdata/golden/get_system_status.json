@@ -1,0 +1,29 @@
+{
+  "certificates": [
+    {
+      "common": "localhost",
+      "days_left": 37,
+      "expired": false,
+      "expires": "2027-01-19T13:07:45Z",
+      "name": "default"
+    }
+  ],
+  "count": 1,
+  "last_sync": "2026-12-01T11:00:00Z",
+  "reachable": true,
+  "reboot_reasons": [
+    {
+      "code": "FIRMWARE",
+      "reason": "firmware changed"
+    }
+  ],
+  "reboot_required": true,
+  "update": {
+    "auto_check": true,
+    "available": true,
+    "new_version": "25.10.9",
+    "status": "NORMAL",
+    "train": "TrueNAS-SCALE-Goldeye"
+  },
+  "version": "TrueNAS-25.10.8"
+}

@@ -1,0 +1,43 @@
+{
+  "count": 1,
+  "last_sync": "2026-12-01T11:00:00Z",
+  "pools": [
+    {
+      "allocated_bytes": 333333,
+      "errors": {
+        "checksum": 2,
+        "read": 5,
+        "write": 0
+      },
+      "fragmentation_percent": 4,
+      "free_bytes": 666667,
+      "healthy": false,
+      "name": "tank",
+      "scrub": {
+        "ended": "2026-12-01T11:00:00Z",
+        "errors": 0,
+        "function": "SCRUB",
+        "percent": 100,
+        "started": "2026-12-01T10:00:00Z",
+        "state": "FINISHED"
+      },
+      "scrub_schedule": {
+        "enabled": true,
+        "schedule": "00 00 * * 7",
+        "threshold_days": 35
+      },
+      "size_bytes": 1000000,
+      "status": "DEGRADED",
+      "status_code": "CORRUPT_LABEL",
+      "status_detail": "a disk is missing",
+      "unhealthy_devices": [
+        {
+          "name": "1234567890",
+          "status": "UNAVAIL"
+        }
+      ],
+      "used_percent": 33.3
+    }
+  ],
+  "reachable": true
+}

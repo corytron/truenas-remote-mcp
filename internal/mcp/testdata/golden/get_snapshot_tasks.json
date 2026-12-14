@@ -1,0 +1,36 @@
+{
+  "count": 2,
+  "last_sync": "2026-12-01T11:00:00Z",
+  "reachable": true,
+  "tasks": [
+    {
+      "dataset": "apps/nextcloud",
+      "enabled": true,
+      "error": "dataset is busy",
+      "id": 1,
+      "last_run": "2026-12-01T10:00:00Z",
+      "naming_schema": "auto-%Y-%m-%d_%H-%M",
+      "recursive": false,
+      "retention": {
+        "unit": "MONTH",
+        "value": 1
+      },
+      "schedule": "0 0 * * *",
+      "state": "ERROR"
+    },
+    {
+      "dataset": "tank/photos",
+      "enabled": true,
+      "id": 2,
+      "last_run": "2026-12-01T10:00:00Z",
+      "naming_schema": "auto-%Y-%m-%d_%H-%M",
+      "recursive": true,
+      "retention": {
+        "unit": "WEEK",
+        "value": 2
+      },
+      "schedule": "0 * * * *",
+      "state": "FINISHED"
+    }
+  ]
+}
