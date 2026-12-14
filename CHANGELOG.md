@@ -9,6 +9,10 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ## Unreleased
 
+## 1.0 beta 13 (2026-12-14)
+
+Faster answers: the connector hears the moment a job ends on the NAS, log reads and repeat stats calls return sooner, and every tool call is timed in the log.
+
 ### Changed
 - Answers come back as soon as TrueNAS is done: the server now listens for finished app jobs instead of checking every 3 s (it still checks every 5 s as a backup), `get_app_logs` stops after half a second of silence instead of 2 s, and `get_app_stats` keeps its subscription warm for 5 minutes after a call so repeat calls answer at once. Every tool call is timed in the log (`tool call`), and the descriptions of `update_app`, `control_app` and `get_app_logs` now ask the client to put all named apps into one call (#119).
 
