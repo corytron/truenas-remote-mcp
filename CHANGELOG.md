@@ -9,6 +9,9 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ## Unreleased
 
+### Fixed
+- `get_app_stats` now tells Claude that CPU percent is a share of the whole NAS (all threads), so a busy app on a many-core NAS showing 1% is not mistaken for a wrong reading (#104).
+
 ## 1.0 beta 10 (2026-12-14)
 
 The server is now listed in the official MCP Registry. Nothing changes for a running server.
