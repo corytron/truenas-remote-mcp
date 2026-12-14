@@ -1,0 +1,15 @@
+{"name":"upg_1_00041","seed":41,"legacy":true,"events":[
+{"op":"open","build":3,"expect":"ok"},
+{"op":"damage","file":2,"kind":"remove"},
+{"op":"open","build":4,"expect":"ok"},
+{"op":"open","build":4,"crash":4,"panic":true,"file":1,"expect":"ok"},
+{"op":"open","build":6,"expect":"ok"},
+{"op":"open","build":6,"expect":"ok"},
+{"op":"open","build":5,"expect":"refused"},
+{"op":"admin","build":6,"kind":"revoke","expect":"ok"},
+{"op":"admin","build":6,"kind":"revoke","expect":"ok"},
+{"op":"admin","build":6,"kind":"reset","expect":"ok"},
+{"op":"open","build":5,"expect":"refused"},
+{"op":"open","build":6,"expect":"ok"},
+{"op":"admin","build":6,"kind":"revoke","expect":"ok"}
+]}
