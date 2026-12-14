@@ -81,6 +81,14 @@ func TestWriteAllowlist(t *testing.T) {
 	}
 }
 
+// TestStatsSource pins the one event source the client subscribes to besides
+// alert.list: app.stats (APPS_READ), a read.
+func TestStatsSource(t *testing.T) {
+	if statsSource != `app.stats:{"interval": 2}` {
+		t.Fatalf("statsSource = %q", statsSource)
+	}
+}
+
 var methodRE = regexp.MustCompile(`^[a-z_]+\.[a-z_.]+$`)
 
 // TestNoOtherAppWrites greps the whole module (outside tests and the

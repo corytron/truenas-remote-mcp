@@ -12,6 +12,7 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 ### Added
 - `get_app_logs` reads the newest log lines of one app, for "why is it failing?". It is off unless you set `TRUENAS_MCP_ENABLE_APP_LOGS=true`, needs only the `APPS_READ` role, and has its own checkbox on the consent page (`truenas:apps:logs`), so disconnect and reconnect the connector once after enabling it. Secret-looking values are hidden and the total is capped at 64 KiB, but log text does leave the NAS. The server's own app is refused (#88).
 - Each release is published to the official MCP Registry as `io.github.corytron/truenas-remote-mcp`, so MCP directories and clients can find it (#92).
+- New tool `get_app_stats`: one sample of each app's CPU, memory, network rates and disk I/O, or of one app by name. It needs only `APPS_READ`. `get_pools` now adds a growth forecast per pool (`days_to_80`, `days_to_90`, `days_to_full`) once a week of daily capacity samples exists (#89).
 
 ## 1.0 beta 8 (2026-12-14)
 

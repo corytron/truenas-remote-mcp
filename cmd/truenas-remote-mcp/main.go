@@ -221,7 +221,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	if err != nil {
 		return fmt.Errorf("oauth: %w", err)
 	}
-	mcpH, err := mcp.Handler(mcp.Options{Source: tn, Journal: store, Verify: as.Verify,
+	mcpH, err := mcp.Handler(mcp.Options{Source: tn, Journal: store, Capacity: store, Verify: as.Verify,
 		Resource: cfg.Resource(), Version: version, Log: log, Updater: updater, Logs: logs, SelfApp: cfg.SelfApp})
 	if err != nil {
 		return fmt.Errorf("mcp: %w", err)

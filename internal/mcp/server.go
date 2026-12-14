@@ -24,6 +24,8 @@ const RequiredScope = "truenas:read"
 type Options struct {
 	Source  Source
 	Journal Journal
+	// Capacity feeds the get_pools forecast (D32); nil omits it.
+	Capacity Capacity
 	// Verify checks an access token (oauth.Server.Verify).
 	Verify func(token string) (oauth.TokenInfo, error)
 	// Resource is the exact MCP URL, e.g. https://mcp.example.net/mcp. A token
@@ -113,7 +115,7 @@ func NewServer(o Options) *sdk.Server {
 	if o.Log == nil {
 		o.Log = slog.Default()
 	}
-	t := &tools{src: o.Source, j: o.Journal, log: o.Log, pageSize: o.PageSize, now: o.Now}
+	t := &tools{src: o.Source, j: o.Journal, cap: o.Capacity, log: o.Log, pageSize: o.PageSize, now: o.Now}
 	if t.now == nil {
 		t.now = time.Now
 	}

@@ -6,10 +6,12 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/corytron/truenas-remote-mcp/internal/changes"
 	"github.com/corytron/truenas-remote-mcp/internal/truenas"
 )
 
@@ -26,6 +28,7 @@ type stubHealth struct {
 	version string
 	certs   []truenas.Certificate
 	err     map[string]error
+	stats   []truenas.AppStat
 }
 
 func (s *stubSource) Pools(context.Context) ([]truenas.Pool, error) {
@@ -57,6 +60,10 @@ func (s *stubSource) Version(context.Context) (string, error) {
 }
 func (s *stubSource) Certificates(context.Context) ([]truenas.Certificate, error) {
 	return s.health.certs, s.health.err["certificate.query"]
+}
+
+func (s *stubSource) AppStats(context.Context) ([]truenas.AppStat, error) {
+	return s.health.stats, s.health.err["app.stats"]
 }
 
 func strp(s string) *string  { return &s }
@@ -190,6 +197,9 @@ func healthSource() *stubSource {
 			scrubs: []truenas.PoolScrub{{PoolName: "tank", Enabled: true, Threshold: 35, Schedule: truenas.Cron{Minute: "00", Hour: "00", Dom: "*", Month: "*", Dow: "7"}}},
 			disks: []truenas.Disk{{Name: "sdb", Model: "Example SSD", Size: 480000000000, Type: "SSD"},
 				{Name: "sda", Model: "Example HDD", Size: 4000000000000, Type: "HDD", RotationRate: func() *int { v := 7200; return &v }(), Pool: strp("tank")}},
+			stats: []truenas.AppStat{
+				{Name: "nextcloud", CPUPercent: 3.46, MemoryBytes: 536870912, NetRxPerSec: 1024.4, NetTxPerSec: 512, BlkioRead: 4096, BlkioWrite: 8192},
+				{Name: "adguard", CPUPercent: 0.4, MemoryBytes: 104857600, NetRxPerSec: 200, NetTxPerSec: 300, BlkioWrite: 1024}},
 			temps: map[string]*float64{"sda": f64(31.04), "sdb": nil},
 			tasks: []truenas.SnapshotTask{
 				{ID: 2, Dataset: "tank/photos", Recursive: true, Enabled: true, LifetimeValue: 2, LifetimeUnit: "WEEK", NamingSchema: "auto-%Y-%m-%d_%H-%M",
@@ -205,7 +215,7 @@ func healthSource() *stubSource {
 		}}
 }
 
-var healthTools = []string{"get_pools", "get_disks", "get_snapshot_tasks", "get_system_status", "list_apps"}
+var healthTools = []string{"get_pools", "get_disks", "get_snapshot_tasks", "get_system_status", "list_apps", "get_app_stats"}
 
 func TestHealthToolsGolden(t *testing.T) {
 	now := time.Date(2026, 12, 13, 13, 7, 45, 0, time.UTC)
@@ -247,6 +257,7 @@ func TestHealthMissingRole(t *testing.T) {
 		{"get_system_status", "system.reboot.info", "SYSTEM_GENERAL_READ"},
 		{"get_system_status", "certificate.query", "CERTIFICATE_READ"},
 		{"list_apps", "app.query", "APPS_READ"},
+		{"get_app_stats", "app.stats", "APPS_READ"},
 	}
 	for _, c := range cases {
 		src := healthSource()
@@ -297,5 +308,93 @@ func TestHealthLinkDown(t *testing.T) {
 	src.st = truenas.State{}
 	if m := structured(t, call(t, cs, "get_pools", nil)); m["reachable"] != false || m["last_sync"] != nil {
 		t.Errorf("never synced: %v", m)
+	}
+}
+
+func TestAppStats(t *testing.T) {
+	cs := newRig(t, healthSource(), newStore(t), nil).session(t)
+	m := structured(t, call(t, cs, "get_app_stats", nil))
+	golden(t, "get_app_stats", m)
+	if m["count"] != float64(2) || m["apps"].([]any)[0].(map[string]any)["name"] != "adguard" {
+		t.Errorf("not sorted by name: %v", m)
+	}
+	one := structured(t, call(t, cs, "get_app_stats", map[string]any{"name": "nextcloud"}))
+	if one["count"] != float64(1) {
+		t.Errorf("one app: %v", one)
+	}
+	res := call(t, cs, "get_app_stats", map[string]any{"name": "nope"})
+	if !res.IsError || !strings.Contains(text(res), `"unknown_app"`) {
+		t.Errorf("unknown app: %q", text(res))
+	}
+	golden(t, "error_unknown_app_stats", json.RawMessage(text(res)))
+}
+
+type capStub map[string][]changes.CapacitySample
+
+func (c capStub) PoolCapacity(pool string, _ time.Time) ([]changes.CapacitySample, error) {
+	return c[pool], nil
+}
+
+// series makes n daily samples from 2026-11-01 growing by step bytes per day
+// from base.
+func series(n int, base, step int64) []changes.CapacitySample {
+	var out []changes.CapacitySample
+	for i := 0; i < n; i++ {
+		out = append(out, changes.CapacitySample{Date: time.Date(2026, 11, 1+i, 0, 0, 0, 0, time.UTC).Format("2006-01-02"),
+			Pool: "tank", Allocated: base + int64(i)*step, Size: 1000})
+	}
+	return out
+}
+
+func TestForecast(t *testing.T) {
+	ip := func(v int) *int { return &v }
+	// size 1000, allocated now 500.
+	cases := []struct {
+		name    string
+		s       []changes.CapacitySample
+		alloc   int64
+		want    *Forecast
+		wantNil bool
+	}{
+		{name: "too few samples", s: series(6, 400, 10), alloc: 500, wantNil: true},
+		{name: "span under 7 days", s: series(7, 400, 10), alloc: 500, wantNil: true},
+		{name: "flat", s: series(10, 500, 0), alloc: 500, want: &Forecast{Samples: 10, Days: 9}},
+		{name: "growing", s: series(10, 410, 10), alloc: 500, want: &Forecast{Samples: 10, Days: 9, GrowthBytesPerDay: 10,
+			DaysTo80: ip(30), DaysTo90: ip(40), DaysToFull: ip(50)}},
+		{name: "shrinking", s: series(10, 590, -10), alloc: 500, want: &Forecast{Samples: 10, Days: 9, GrowthBytesPerDay: -10}},
+		{name: "80 passed", s: series(10, 810, 10), alloc: 900, want: &Forecast{Samples: 10, Days: 9, GrowthBytesPerDay: 10, DaysToFull: ip(10)}},
+		{name: "all passed", s: series(10, 1010, 10), alloc: 1100, want: &Forecast{Samples: 10, Days: 9, GrowthBytesPerDay: 10}},
+		{name: "cap", s: series(10, 500, 1), alloc: 509, want: &Forecast{Samples: 10, Days: 9, GrowthBytesPerDay: 1,
+			DaysTo80: ip(291), DaysTo90: ip(391), DaysToFull: ip(491)}},
+	}
+	for _, c := range cases {
+		got := forecastOf(c.s, 1000, c.alloc)
+		if c.wantNil {
+			if got != nil {
+				t.Errorf("%s: got %+v, want none", c.name, got)
+			}
+			continue
+		}
+		if got == nil || !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: got %+v, want %+v", c.name, got, c.want)
+		}
+	}
+	// The cap: huge size, slow growth.
+	got := forecastOf(series(10, 0, 1), 1_000_000_000, 9)
+	if got == nil || got.DaysToFull == nil || *got.DaysToFull != 3650 || *got.DaysTo80 != 3650 {
+		t.Errorf("cap: %+v", got)
+	}
+}
+
+func TestGetPoolsForecast(t *testing.T) {
+	src := healthSource()
+	r := newRig(t, src, newStore(t), func(o *Options) {
+		o.Capacity = capStub{"tank": series(10, 100000, 10000)}
+		o.Now = func() time.Time { return time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC) }
+	})
+	m := structured(t, call(t, r.session(t), "get_pools", nil))
+	golden(t, "get_pools_forecast", m)
+	if m["pools"].([]any)[0].(map[string]any)["forecast"] == nil {
+		t.Errorf("no forecast: %v", m)
 	}
 }

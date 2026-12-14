@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "unknown_app",
+    "message": "no app named \"nope\""
+  }
+}

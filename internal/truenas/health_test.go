@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/corytron/truenas-remote-mcp/internal/truenas"
 	"github.com/corytron/truenas-remote-mcp/test/fake"
@@ -78,5 +79,44 @@ func TestAppsWithoutRole(t *testing.T) {
 	var na *truenas.NotAuthorizedError
 	if !errors.As(err, &na) || na.Method != "app.query" {
 		t.Fatalf("Apps without role = %v", err)
+	}
+}
+
+func TestAppStats(t *testing.T) {
+	s := fake.New(fake.Options{})
+	defer s.Close()
+	c := start(t, s, nil)
+	waitSync(t, c)
+	got, err := c.AppStats(context.Background())
+	if err != nil || len(got) != 2 || got[0].Name != "nextcloud" || got[0].NetRxPerSec != 1024 || got[0].MemoryBytes != 536870912 || got[0].BlkioWrite != 8192 {
+		t.Fatalf("AppStats = %+v, %v", got, err)
+	}
+	for i := 0; i < 50 && s.Unsubscribes() == 0; i++ {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if s.Unsubscribes() != 1 {
+		t.Errorf("unsubscribes = %d", s.Unsubscribes())
+	}
+	// The alert subscription still works.
+	s.AddAlert("TestKlass", "WARNING", "after stats")
+	for i := 0; i < 100; i++ {
+		if al, _, _ := c.Snapshot(); len(al) == 1 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Error("alert event not applied after app.stats")
+}
+
+func TestAppStatsWithoutRole(t *testing.T) {
+	s := fake.New(fake.Options{})
+	defer s.Close()
+	c := start(t, s, nil)
+	waitSync(t, c)
+	s.SetRoles(fake.RoleAlertListRead)
+	_, err := c.AppStats(context.Background())
+	var na *truenas.NotAuthorizedError
+	if !errors.As(err, &na) || na.Method != "app.stats" {
+		t.Fatalf("AppStats without role = %v", err)
 	}
 }
