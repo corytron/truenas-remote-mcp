@@ -240,6 +240,7 @@ Official MCP Go SDK (`modelcontextprotocol/go-sdk`, pinned v1.9.x), streamable H
     - each attempt logged at WARN at start and finish, with the `client_id`
     - jobs awaited as in §4, up to 10 min
     - An `action` other than the three is `invalid_action`. The state check also runs on a preview, so a preview already says when the action cannot run. The state must suit the action, else `wrong_state`, with the current state in the message: `start` from `STOPPED` or `CRASHED`; `stop` from `RUNNING`, `DEPLOYING` or `CRASHED`; `redeploy` from any state but `STOPPING`.
+    - `redeploy` is the restart: the description and the `action` field say so, so "restart X" maps to it without a question (#106).
     - Output: `{name, action, from_state, confirmed, state?, error?}`.
     - The description tells the client to preview first and to act only on an app the user named in this conversation, or when a scheduled routine's instructions say so for that app.
   - `get_app_stats(name?)`, read only (`truenas:read`):

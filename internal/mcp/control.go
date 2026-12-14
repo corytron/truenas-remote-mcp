@@ -42,7 +42,7 @@ type Controller interface {
 // ControlAppIn is the control_app input.
 type ControlAppIn struct {
 	Name    string `json:"name" jsonschema:"the exact name of an installed app (from list_apps)"`
-	Action  string `json:"action" jsonschema:"start, stop or redeploy"`
+	Action  string `json:"action" jsonschema:"start, stop or redeploy (redeploy is the restart)"`
 	Confirm bool   `json:"confirm,omitempty" jsonschema:"false or omitted: preview only, nothing changes; true: perform the action"`
 }
 
@@ -69,6 +69,7 @@ type controlTool struct {
 
 const controlDescription = "Start, stop or redeploy one installed TrueNAS app. " +
 	"action is start (from STOPPED or CRASHED), stop (from RUNNING, DEPLOYING or CRASHED) or redeploy (any state but STOPPING). " +
+	"To restart an app, use redeploy: it recreates the app's containers, which is what restarting means for a TrueNAS app (one action, one confirmation; no need to stop then start). " +
 	"Always call it first without confirm to get a preview (the app's current state and the action), and show it to the user. " +
 	"Call it with confirm=true only on an app the user named in this conversation and asked you to start, stop or redeploy, " +
 	"or when a scheduled routine's instructions explicitly allow that action for that app. Never act on your own initiative. " +
