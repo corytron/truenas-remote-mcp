@@ -127,7 +127,7 @@ func TestFindControlJobIgnoresOtherMethod(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(200 * time.Millisecond) // the redeploy is final and cached
-	s.SetHideJobs(true)                 // only the cache and pushes can answer
+	s.SetHideJobs(true)                // only the cache and pushes can answer
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 	j, err := c.FindControlJob(ctx, "stop", "sonarr", since, farPoll)
