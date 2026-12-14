@@ -9,6 +9,10 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ## Unreleased
 
+## 1.0 beta 10 (2026-12-14)
+
+The server is now listed in the official MCP Registry. Nothing changes for a running server.
+
 ### Fixed
 - The MCP Registry listing now publishes. The registry refused the transport URL in `server.json` because it had no scheme (#100).
 
