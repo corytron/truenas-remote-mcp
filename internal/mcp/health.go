@@ -650,29 +650,24 @@ func (t *tools) getAppStats(ctx context.Context, _ *sdk.CallToolRequest, in AppS
 
 // registerHealth adds the health tools.
 func (t *tools) registerHealth(s *sdk.Server, ro func(string) *sdk.ToolAnnotations) {
+	sdk.AddTool(s, &sdk.Tool{Name: "get_overview", Title: "Get overview",
+		Description: overviewDescription, Annotations: ro("Get overview")}, t.getOverview)
 	sdk.AddTool(s, &sdk.Tool{Name: "get_pools", Title: "Get pool health",
-		Description: "Each ZFS pool's health, capacity (used_percent) with a growth forecast (days_to_80, days_to_90, days_to_full) once a week of daily samples exists, summed device errors, unhealthy devices, last scrub and scrub schedule. " +
-			"No SMART data is available from TrueNAS 25.10. If reachable is false the NAS link is down and the list is empty. " + untrustedNote,
+		Description: "Each ZFS pool: health, used_percent with a growth forecast (days_to_80, days_to_90, days_to_full) once a week of samples exists, device errors, unhealthy devices, last scrub and schedule. No SMART data on TrueNAS 25.10. " + untrustedShort,
 		Annotations: ro("Get pool health")}, t.getPools)
 	sdk.AddTool(s, &sdk.Tool{Name: "get_disks", Title: "Get disks",
-		Description: "Each disk's model, size, type, pool and temperature. TrueNAS 25.10 has no SMART API, so this has no SMART health, only the temperature when TrueNAS reports one. " +
-			"If reachable is false the NAS link is down and the list is empty. " + untrustedNote,
+		Description: "Each disk's model, size, type, pool and temperature. TrueNAS 25.10 has no SMART API, so no SMART health. " + untrustedShort,
 		Annotations: ro("Get disks")}, t.getDisks)
 	sdk.AddTool(s, &sdk.Tool{Name: "get_snapshot_tasks", Title: "Get snapshot tasks",
-		Description: "Each periodic snapshot task with its schedule, retention and last result. count 0 means no periodic snapshot tasks are configured, so nothing takes snapshots automatically. " +
-			"If reachable is false the NAS link is down and the list is empty. " + untrustedNote,
+		Description: "Each periodic snapshot task: schedule, retention, last result. count 0 means nothing takes snapshots automatically. " + untrustedShort,
 		Annotations: ro("Get snapshot tasks")}, t.getSnapshotTasks)
 	sdk.AddTool(s, &sdk.Tool{Name: "get_system_status", Title: "Get system status",
-		Description: "TrueNAS version, whether a system update is available, whether a reboot is required and why, and each certificate's expiry (days_left). " +
-			"count is the number of certificates. If reachable is false the NAS link is down and the fields are empty. " + untrustedNote,
+		Description: "TrueNAS version, update available, reboot required and why, certificate expiry (days_left). " + untrustedShort,
 		Annotations: ro("Get system status")}, t.getSystemStatus)
 	sdk.AddTool(s, &sdk.Tool{Name: "list_apps", Title: "List apps",
-		Description: "Every installed app with its state and whether an update is pending (update_available). Use list_app_updates for the kind and versions of an update. " +
-			"If reachable is false the NAS link is down and the list is empty. " + untrustedNote,
+		Description: "Every installed app with its state and update_available. " + untrustedShort,
 		Annotations: ro("List apps")}, t.listApps)
 	sdk.AddTool(s, &sdk.Tool{Name: "get_app_stats", Title: "Get app stats",
-		Description: "One sample of each app's CPU percent, memory, network rates (bytes per second) and disk I/O, or of one app with name. Takes about two seconds. " +
-			"cpu_percent is a share of the whole NAS, all CPU threads together, as TrueNAS reports it (100 means every thread busy), so a busy app on a many-core NAS can show a small number. " +
-			"An unknown name is the error unknown_app. If reachable is false the NAS link is down and the list is empty. " + untrustedNote,
+		Description: "One sample (about 2 s) of each app's CPU, memory, network and disk I/O, or of one app with name (unknown_app if wrong). cpu_percent is a share of the whole NAS (100 = every thread busy). " + untrustedShort,
 		Annotations: ro("Get app stats")}, t.getAppStats)
 }

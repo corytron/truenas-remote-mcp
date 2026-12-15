@@ -42,6 +42,10 @@ import (
 var (
 	ErrAuth         = errors.New("truenas: login rejected")
 	ErrNotConnected = errors.New("truenas: not connected")
+	// ErrLinkDropped marks a call that was sent (or was being sent) when the
+	// link failed: no answer will come. It also matches ErrNotConnected. A
+	// call refused before sending is plain ErrNotConnected (D35).
+	ErrLinkDropped = errors.New("truenas: link dropped during the call")
 )
 
 // EventKind says what an Event is.
@@ -133,7 +137,7 @@ const maxResyncBuffer = 10000
 // Status is a point-in-time view of the connection for health reporting.
 type Status struct {
 	Connected  bool
-	LastSync   time.Time // last successful alert resync
+	LastSync   time.Time // alert mirror last confirmed current (resync, event or ping)
 	LastError  string    // last connection or login failure, "" if none
 	Attempts   int       // connection attempts so far
 	LoginFails int       // consecutive rejected logins
@@ -233,7 +237,9 @@ type State struct {
 	// Connected: the session is logged in and subscribed right now. When
 	// false the alerts are the last known state and may be stale.
 	Connected bool
-	// LastSync is when the mirror was last replaced by a full alert.list.
+	// LastSync is when the alert mirror was last confirmed current: a full
+	// alert.list, an applied alert event, or a successful keepalive ping
+	// while synced and connected.
 	LastSync time.Time
 }
 
@@ -418,7 +424,9 @@ func (c *Client) session(ctx context.Context) error {
 					case pingFail <- fmt.Errorf("ping: %w", err):
 					default:
 					}
+					return
 				}
+				c.touchSync(sid)
 			}()
 		case err := <-pingFail:
 			return err
@@ -504,6 +512,16 @@ func (c *Client) setup(ctx context.Context, conn *websocket.Conn, sid uint64) er
 	return nil
 }
 
+// touchSync marks the mirror confirmed current now, if session sid is still
+// the live, synced one.
+func (c *Client) touchSync(sid uint64) {
+	c.mu.Lock()
+	if c.sess == sid && c.synced && c.status.Connected {
+		c.status.LastSync = time.Now()
+	}
+	c.mu.Unlock()
+}
+
 // applyLocked applies an incremental event to the mirror.
 func (c *Client) applyLocked(ev Event) {
 	switch ev.Kind {
@@ -555,12 +573,15 @@ func (c *Client) callOn(ctx context.Context, conn *websocket.Conn, method string
 		c.mu.Unlock()
 	}()
 	if err := conn.Write(ctx, websocket.MessageText, body); err != nil {
+		if ctx.Err() == nil {
+			return fmt.Errorf("write %s: %w: %w", method, ErrLinkDropped, ErrNotConnected)
+		}
 		return fmt.Errorf("write %s: %w", method, err)
 	}
 	select {
 	case f, ok := <-ch:
 		if !ok {
-			return fmt.Errorf("%s: %w", method, ErrNotConnected)
+			return fmt.Errorf("%s: %w: %w", method, ErrLinkDropped, ErrNotConnected)
 		}
 		if f.Err != nil {
 			return f.Err
@@ -670,6 +691,9 @@ func (c *Client) handleUpdate(params json.RawMessage) error {
 	}
 	c.applyLocked(ev)
 	c.gen++
+	if c.synced && c.status.Connected {
+		c.status.LastSync = time.Now()
+	}
 	c.mu.Unlock()
 	c.emit(ev)
 	return nil

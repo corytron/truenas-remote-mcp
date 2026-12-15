@@ -129,7 +129,7 @@ func NewServer(o Options) *sdk.Server {
 	if t.now == nil {
 		t.now = time.Now
 	}
-	instr := "View of one TrueNAS SCALE system: alerts, app updates, a change feed, and pool, disk, snapshot, system and app health. "
+	instr := "View of one TrueNAS SCALE system: alerts, app updates, a change feed, and pool, disk, snapshot, system and app health. For a general question (what is going on, anything wrong) start with get_overview, then use the detailed tools. "
 	if o.Updater != nil {
 		instr += "update_app can update an app, only when the user asked for it (preview first). "
 	}
@@ -143,7 +143,7 @@ func NewServer(o Options) *sdk.Server {
 		WebsiteURL: "https://github.com/corytron/truenas-remote-mcp", Icons: serverIcons(o.Resource)}, &sdk.ServerOptions{
 		Instructions: instr + untrustedNote,
 	})
-	s.AddReceivingMiddleware(clientLog(o.Log), toolTiming(o.Log, t.now))
+	s.AddReceivingMiddleware(clientLog(o.Log), toolTiming(o.Log, t.now), toolDeadline(), toolRecovery(o.Log))
 	ro := func(title string) *sdk.ToolAnnotations {
 		f := false
 		return &sdk.ToolAnnotations{Title: title, ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &f}
@@ -151,30 +151,22 @@ func NewServer(o Options) *sdk.Server {
 	sdk.AddTool(s, &sdk.Tool{
 		Name:  "list_alerts",
 		Title: "List TrueNAS alerts",
-		Description: "Every current, non-dismissed TrueNAS alert, most severe first, including TrueNAS's combined AppUpdate alert. " +
-			"Each alert has level, level_rank (1-7) and level_meaning; judge importance by rank:\n" + levelTable() +
-			"If reachable is false the NAS link is down and the list is empty because nothing current is known. " + untrustedNote,
+		Description: "Current, non-dismissed alerts, most severe first, including TrueNAS's combined AppUpdate alert. Judge importance by level_rank (1-7):\n" + levelTable() +
+			"reachable=false means the NAS link is down and lists are empty. " + untrustedShort,
 		Annotations: ro("List TrueNAS alerts"),
 	}, t.listAlerts)
 	sdk.AddTool(s, &sdk.Tool{
-		Name:  "list_app_updates",
-		Title: "List app updates",
-		Description: "Installed TrueNAS apps with an update available, with installed and latest versions. " +
-			"update_kind is 'version' (a new catalog version) or 'image' (same app version, newer container image); " +
-			"an app with both appears twice. If reachable is false the NAS link is down and the list is empty. " + untrustedNote,
+		Name:        "list_app_updates",
+		Title:       "List app updates",
+		Description: "Installed apps with an update available. update_kind 'version' is a new catalog version, 'image' a newer container image (an app with both appears twice). " + untrustedShort,
 		Annotations: ro("List app updates"),
 	}, t.listAppUpdates)
 	sdk.AddTool(s, &sdk.Tool{
 		Name:  "get_changes",
 		Title: "Get changes since last call",
-		Description: "What changed (alerts appearing, clearing or changing level; app updates appearing or being applied; NAS unreachable/reachable; health facts changing) since the cursor. " +
-			"A health_changed entry names a fact by type, subject and fact (pool status, scrub, capacity band; snapshot task state; " +
-			"TrueNAS update and reboot; certificate expiry; app state) with its value and prev_value: no prev_value means the fact appeared, " +
-			"no value means it went away. After a fresh start the server lists every current fact once with no prev_value: " +
-			"that is the starting state, not news. The baseline carries the current facts as health. " +
-			"With no cursor it returns the current state as a baseline plus a cursor. Store the returned cursor and pass it next time; " +
-			"if has_more is true call again at once with the new cursor. reset=true means the cursor was too old and the baseline replaces what you held. " +
-			"Alert level scale (level_rank):\n" + levelTable() + untrustedNote,
+		Description: "What changed (alerts, app updates, NAS reachability, health facts) since the cursor. Without a cursor it returns the current state as a baseline plus a cursor: store the cursor and pass it next time; " +
+			"if has_more is true call again at once; reset=true means the baseline replaces what you hold. health_changed names a fact (type, subject, fact) with value and prev_value: no prev_value = appeared, no value = went away. " +
+			"After a fresh start every current fact appears once with no prev_value: that is the starting state, not news. " + untrustedShort,
 		Annotations: ro("Get changes"),
 	}, t.getChanges)
 	t.registerHealth(s, ro)

@@ -23,7 +23,7 @@ Most TrueNAS MCP servers run on your own computer over stdio. This one sits on t
 - **App updates:** installed apps with a new catalog version or a newer container image.
 - **App updates from Claude (optional, off by default):** `update_app` previews updates for one or more apps, then updates them (in parallel, a few at a time) when you ask.
 - **Start, stop and redeploy (optional, off by default):** `control_app` starts, stops or redeploys one or more apps you name (in parallel), after one preview. It has its own flag (`TRUENAS_MCP_ENABLE_APP_CONTROL`), its own consent checkbox, and uses the same `APPS_WRITE` role as app updates. It always refuses this server's own app.
-- **App logs (optional, off by default):** `get_app_logs` reads the newest log lines of one or more apps (up to 10 at once) so Claude can say why it is failing. Secret-looking values are hidden and the total is capped, but log text does leave the NAS, so it has its own flag, its own consent checkbox and needs only `APPS_READ`.
+- **App logs (optional, off by default):** `get_app_logs` reads the newest log lines of one or more apps (up to 10 at once, up to 100,000 lines each, with `contains`, `since`, `level` and paging to find them) so Claude can say why it is failing. Secret-looking values are hidden and the total is capped, but log text does leave the NAS, so it has its own flag, its own consent checkbox and needs only `APPS_READ`.
 - **Change feed:** `get_changes(cursor)` returns only what is new or resolved since the last call, so a scheduled assistant tells you only when something changed.
 
 And what keeps it safe:
@@ -81,7 +81,7 @@ cosign verify ghcr.io/corytron/truenas-remote-mcp@sha256:<digest> \
 
 ## Use it
 
-Turn the connector on in a chat and ask, for example, "Are there any alerts on my NAS at WARNING or above?" or "Which of my apps have updates?". The tools are `list_alerts`, `list_app_updates`, `get_changes` and the health reads `get_pools`, `get_disks`, `get_snapshot_tasks`, `get_system_status`, `list_apps` and `get_app_stats`, plus `get_app_logs` when app logs are enabled, `control_app` when app control is enabled ("Restart my nextcloud app"; it shows a preview first) and `update_app` when app updates are enabled ("Update all my out-of-date apps — preview first"); see [install guide, Using it](docs/install.md#part-8-using-it). Manage connections and passkeys at `https://<your host>/sessions`.
+Turn the connector on in a chat and ask, for example, "Are there any alerts on my NAS at WARNING or above?" or "Which of my apps have updates?". The tools are `get_overview` (start here for a general question), `list_alerts`, `list_app_updates`, `get_changes` and the health reads `get_pools`, `get_disks`, `get_snapshot_tasks`, `get_system_status`, `list_apps` and `get_app_stats`, plus `get_app_logs` when app logs are enabled, `control_app` when app control is enabled ("Restart my nextcloud app"; it shows a preview first) and `update_app` when app updates are enabled ("Update all my out-of-date apps — preview first"); see [install guide, Using it](docs/install.md#part-8-using-it). Manage connections and passkeys at `https://<your host>/sessions`.
 
 ## Help and security
 

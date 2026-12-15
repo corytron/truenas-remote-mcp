@@ -23,7 +23,7 @@ func logRig(t *testing.T) (*fake.Server, *truenas.Client) {
 
 func TestAppLogsCollectsAndUnsubscribes(t *testing.T) {
 	s, c := logRig(t)
-	evs, err := c.AppLogs(context.Background(), "jellyfin", "c-jf", 100, 300*time.Millisecond, 5*time.Second)
+	evs, err := c.AppLogsAll(context.Background(), "jellyfin", "c-jf", 100, 300*time.Millisecond, 5*time.Second)
 	if err != nil || len(evs) != len(fake.DefaultLogLines) {
 		t.Fatalf("got %d lines, err %v", len(evs), err)
 	}
@@ -38,7 +38,7 @@ func TestAppLogsCollectsAndUnsubscribes(t *testing.T) {
 
 func TestAppLogsStopsAtLinesAndTail(t *testing.T) {
 	s, c := logRig(t)
-	evs, err := c.AppLogs(context.Background(), "jellyfin", "c-jf", 2, time.Second, 5*time.Second)
+	evs, err := c.AppLogsAll(context.Background(), "jellyfin", "c-jf", 2, time.Second, 5*time.Second)
 	if err != nil || len(evs) != 2 || evs[1].Data != fake.DefaultLogLines[len(fake.DefaultLogLines)-1] {
 		t.Fatalf("got %+v, err %v", evs, err)
 	}
@@ -51,7 +51,7 @@ func TestAppLogsTotalLimit(t *testing.T) {
 	s, c := logRig(t)
 	s.SetLogs("c-jf") // no lines: nothing arrives
 	start := time.Now()
-	evs, err := c.AppLogs(context.Background(), "jellyfin", "c-jf", 10, time.Hour, 200*time.Millisecond)
+	evs, err := c.AppLogsAll(context.Background(), "jellyfin", "c-jf", 10, time.Hour, 200*time.Millisecond)
 	if err != nil || len(evs) != 0 || time.Since(start) > 3*time.Second {
 		t.Fatalf("got %d lines, err %v, after %v", len(evs), err, time.Since(start))
 	}
@@ -59,7 +59,7 @@ func TestAppLogsTotalLimit(t *testing.T) {
 
 func TestAppLogsStoppedAppSurfacesError(t *testing.T) {
 	_, c := logRig(t)
-	_, err := c.AppLogs(context.Background(), "adguard", "x", 10, time.Second, 5*time.Second)
+	_, err := c.AppLogsAll(context.Background(), "adguard", "x", 10, time.Second, 5*time.Second)
 	if err == nil || !strings.Contains(err.Error(), "App is not running") {
 		t.Fatalf("err = %v", err)
 	}
@@ -77,7 +77,7 @@ func TestSubscribeRefusesOtherSources(t *testing.T) {
 func TestAppLogsWithoutRole(t *testing.T) {
 	s, c := logRig(t)
 	s.SetRoles(fake.RoleAlertListRead)
-	if _, err := c.AppLogs(context.Background(), "jellyfin", "c-jf", 5, time.Second, 2*time.Second); err == nil {
+	if _, err := c.AppLogsAll(context.Background(), "jellyfin", "c-jf", 5, time.Second, 2*time.Second); err == nil {
 		t.Fatal("no error without APPS_READ")
 	}
 }

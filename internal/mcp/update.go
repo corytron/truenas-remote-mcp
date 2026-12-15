@@ -100,15 +100,11 @@ type updater struct {
 	sem          chan struct{} // at most UpdateConcurrency updates at once
 }
 
-const updateDescription = "Update one or more installed TrueNAS apps that have an update available (names: 1 to 25 exact app names; name with one app also works). Put every app the user named into ONE call (names), not one call per app: they run at the same time. " +
-	"Always call it first without confirm to get a preview (installed and target version, update kind, and for version updates the changelog) for the whole set, and show it to the user. " +
-	"Call it with confirm=true only when the user asked in this conversation to update those apps (or all out-of-date apps), " +
-	"or when a scheduled routine's instructions explicitly allow app updates. Never update on your own initiative. " +
-	"An update can restart the app and cause a short outage. kind 'version' installs a new catalog version; kind 'image' pulls newer images and redeploys. " +
-	"The apps of one call update in parallel (a few at a time, the rest wait): apps that depend on each other, such as a downloader and the VPN it routes through, " +
-	"may briefly fail health checks, so update those in separate calls, in order. " +
-	"Each result carries its own error (for example 'busy' when that app already has a job running, 'no_update', 'unknown_app'); one app's error does not stop the others. " +
-	"If an app's state is RUNNING (or QUEUED) its update continues on the NAS; check list_app_updates or get_changes later. " + untrustedNote
+const updateDescription = "Update installed TrueNAS apps (names: 1 to 25 exact names). Put every app the user named into ONE call, not one call per app. " +
+	"Call first without confirm for a preview (versions, kind, changelog) and show it to the user. " +
+	"Call with confirm=true only when the user asked in this conversation to update those apps, or a scheduled routine's instructions explicitly allow it. Never update on your own initiative. " +
+	"An update can restart the app. Apps run in parallel: apps that depend on each other (a downloader and its VPN) may fail health checks, so update those in separate calls, in order. " +
+	"Each app has its own result or error (busy, no_update, unknown_app). If an app is RUNNING or QUEUED its update continues on the NAS: check list_app_updates later. " + untrustedShort
 
 func (u *updater) register(s *sdk.Server) {
 	f := false

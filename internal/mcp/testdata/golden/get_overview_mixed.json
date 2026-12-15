@@ -1,0 +1,91 @@
+{
+  "alerts": {
+    "counts": {
+      "CRITICAL": 1,
+      "INFO": 1,
+      "WARNING": 1
+    },
+    "items": [
+      {
+        "first_seen": "2026-12-01T10:00:00Z",
+        "id": "a2",
+        "klass": "Pool",
+        "last_occurrence": "2026-12-01T10:01:00Z",
+        "level": "CRITICAL",
+        "level_meaning": "A failure in progress that needs prompt attention (e.g. a degraded pool)",
+        "level_rank": 5,
+        "text": "pool bad"
+      },
+      {
+        "first_seen": "2026-12-01T10:00:00Z",
+        "id": "a1",
+        "klass": "Smart",
+        "last_occurrence": "2026-12-01T10:01:00Z",
+        "level": "WARNING",
+        "level_meaning": "Something needs attention soon",
+        "level_rank": 3,
+        "text": "disk warm"
+      },
+      {
+        "first_seen": "2026-12-01T10:00:00Z",
+        "id": "a3",
+        "klass": "X",
+        "last_occurrence": "2026-12-01T10:01:00Z",
+        "level": "INFO",
+        "level_meaning": "Informational; no action needed",
+        "level_rank": 1,
+        "text": "hello"
+      }
+    ]
+  },
+  "app_updates": {
+    "apps": [],
+    "count": 0
+  },
+  "apps": {
+    "by_state": {},
+    "count": 0,
+    "not_running": []
+  },
+  "changes": {
+    "count_24h": 0,
+    "latest": []
+  },
+  "errors": [
+    {
+      "code": "nas_error",
+      "part": "app_updates"
+    },
+    {
+      "code": "nas_error",
+      "part": "apps"
+    },
+    {
+      "code": "missing_role",
+      "part": "pools"
+    },
+    {
+      "code": "nas_error",
+      "part": "snapshot_tasks"
+    }
+  ],
+  "last_sync": "2026-12-01T11:00:00Z",
+  "pools": [],
+  "reachable": true,
+  "snapshot_tasks": {
+    "count": 0,
+    "failed": []
+  },
+  "system": {
+    "certificates_expiring": [],
+    "reboot_reasons": [
+      {
+        "code": "FIRMWARE",
+        "reason": "firmware changed"
+      }
+    ],
+    "reboot_required": true,
+    "update_available": true,
+    "version": "TrueNAS-25.10.8"
+  }
+}

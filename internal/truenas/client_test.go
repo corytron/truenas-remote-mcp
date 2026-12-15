@@ -432,3 +432,59 @@ func TestEmptyFingerprintShowsCertAndNeverAuthenticates(t *testing.T) {
 		t.Error("snapshot live without a pin")
 	}
 }
+
+// A read whose link drops mid-call waits for the reconnect and is asked once
+// more (D35).
+func TestReadRetriesAfterLinkDrop(t *testing.T) {
+	s := fake.New(fake.Options{})
+	defer s.Close()
+	s.SetApp("nextcloud", "1.0.0")
+	c := start(t, s, nil)
+	waitSync(t, c)
+	s.SetLatency(400 * time.Millisecond)
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		s.DropConnections()
+	}()
+	apps, err := c.Apps(context.Background())
+	if err != nil || len(apps) != 1 {
+		t.Fatalf("read after a drop: %v %v", apps, err)
+	}
+}
+
+// Without a reconnect inside the context, the read fails with the drop error.
+func TestReadRetryRespectsContext(t *testing.T) {
+	s := fake.New(fake.Options{})
+	defer s.Close()
+	c := start(t, s, nil)
+	waitSync(t, c)
+	s.SetLatency(300 * time.Millisecond)
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		s.Stop()
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
+	defer cancel()
+	_, err := c.Apps(ctx)
+	if err == nil || !errors.Is(err, truenas.ErrNotConnected) && !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// last_sync means "the mirror was last confirmed current": a successful ping
+// moves it forward with no alert traffic (D35).
+func TestLastSyncAdvancesOnPing(t *testing.T) {
+	s := fake.New(fake.Options{})
+	defer s.Close()
+	c := start(t, s, func(cfg *truenas.Config) { cfg.PingInterval = 50 * time.Millisecond })
+	waitSync(t, c)
+	_, _, st := c.Snapshot()
+	first := st.LastSync
+	eventually(t, "ping moves last_sync", func() bool { _, _, st := c.Snapshot(); return st.LastSync.After(first) })
+	// An applied alert event moves it too.
+	_, _, st = c.Snapshot()
+	prev := st.LastSync
+	time.Sleep(5 * time.Millisecond)
+	s.AddAlert("X", "INFO", "y")
+	eventually(t, "event moves last_sync", func() bool { _, _, st := c.Snapshot(); return st.LastSync.After(prev) })
+}

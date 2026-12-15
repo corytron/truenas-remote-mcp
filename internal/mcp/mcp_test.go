@@ -354,11 +354,11 @@ func TestToolList(t *testing.T) {
 			t.Errorf("%s has no output schema", tl.Name)
 		}
 	}
-	if strings.Join(names, ",") != "get_app_stats,get_changes,get_disks,get_pools,get_snapshot_tasks,get_system_status,list_alerts,list_app_updates,list_apps" {
+	if strings.Join(names, ",") != "get_app_stats,get_changes,get_disks,get_overview,get_pools,get_snapshot_tasks,get_system_status,list_alerts,list_app_updates,list_apps" {
 		t.Fatalf("tools = %v", names)
 	}
 	for _, tl := range res.Tools {
-		if (tl.Name == "list_alerts" || tl.Name == "get_changes") && !strings.Contains(tl.Description, "EMERGENCY: The system is unusable") {
+		if tl.Name == "list_alerts" && !strings.Contains(tl.Description, "EMERGENCY: The system is unusable") {
 			t.Errorf("%s description lacks the level table", tl.Name)
 		}
 	}

@@ -240,7 +240,7 @@ func TestHealthToolsDescriptions(t *testing.T) {
 				t.Errorf("get_disks description: %s", tl.Description)
 			}
 		case "get_snapshot_tasks":
-			if !strings.Contains(tl.Description, "count 0 means no periodic snapshot tasks") {
+			if !strings.Contains(tl.Description, "count 0 means nothing takes snapshots") {
 				t.Errorf("get_snapshot_tasks description: %s", tl.Description)
 			}
 		}

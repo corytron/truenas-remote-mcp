@@ -25,7 +25,9 @@
           "time": "2026-12-14T10:00:04Z"
         }
       ],
+      "matched": 5,
       "name": "jellyfin",
+      "scanned": 5,
       "truncated": false
     }
   ],
