@@ -230,14 +230,14 @@ type gate struct {
 	once    sync.Once
 }
 
-func (g *gate) AppLogs(ctx context.Context, app, cid string, lines int, q, tot time.Duration, fn func(truenas.LogEvent)) error {
+func (g *gate) AppLogs(ctx context.Context, app, cid string, lines int, q, tot time.Duration, fn func(truenas.LogEvent)) (truenas.CollectResult, error) {
 	if g.started.Add(1) >= g.n {
 		g.once.Do(func() { close(g.open) })
 	}
 	select {
 	case <-g.open:
 	case <-time.After(3 * time.Second):
-		return errors.New("reads did not overlap")
+		return truenas.CollectResult{}, errors.New("reads did not overlap")
 	}
 	return g.LogReader.AppLogs(ctx, app, cid, lines, q, tot, fn)
 }

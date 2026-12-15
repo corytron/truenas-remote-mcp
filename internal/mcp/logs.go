@@ -6,11 +6,13 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -49,8 +51,20 @@ const (
 // LogReader reads app logs (satisfied by *truenas.Client).
 type LogReader interface {
 	AppsWithContainers(ctx context.Context) ([]truenas.AppWithContainers, error)
-	AppLogs(ctx context.Context, app, containerID string, lines int, quiet, total time.Duration, fn func(truenas.LogEvent)) error
+	AppLogs(ctx context.Context, app, containerID string, lines int, quiet, total time.Duration, fn func(truenas.LogEvent)) (truenas.CollectResult, error)
 }
+
+// MaxSkipBytes is the most memory the skip windows of one call may hold, all
+// apps together (D35). A variable so tests can shrink it.
+var MaxSkipBytes int64 = 8 << 20
+
+// Why a read is incomplete (AppLogs.Stop).
+const (
+	stopDeadline  = "deadline"
+	stopLink      = "link"
+	stopTotalTime = "total_time"
+	stopError     = "error"
+)
 
 // MaxLogApps is how many apps one get_app_logs call may name (D33).
 const MaxLogApps = 10
@@ -85,6 +99,9 @@ type AppLogs struct {
 	Scanned     int       `json:"scanned" jsonschema:"lines read from TrueNAS"`
 	Matched     int       `json:"matched" jsonschema:"lines left after contains, since and level"`
 	LinesCapped bool      `json:"lines_capped,omitempty" jsonschema:"true when lines asked for more than 100000 and was cut to it"`
+	Incomplete  bool      `json:"incomplete,omitempty" jsonschema:"true when this app's read did not finish cleanly or lost lines: what is shown is only part of the log"`
+	Dropped     int       `json:"dropped,omitempty" jsonschema:"lines lost because the server could not keep up with TrueNAS"`
+	Stop        string    `json:"stop,omitempty" jsonschema:"with incomplete: why the read stopped early: deadline, link, total_time or error"`
 	NextSkip    int       `json:"next_skip,omitempty" jsonschema:"with truncated=true: the skip value that continues with the next older matching lines"`
 	Truncated   bool      `json:"truncated" jsonschema:"true when older lines were dropped to fit this app's share of the 64 KiB limit"`
 	Error       string    `json:"error,omitempty" jsonschema:"why this app was not read: a code, then a message"`
@@ -179,6 +196,9 @@ func (l *logTool) getAppLogs(ctx context.Context, req *sdk.CallToolRequest, in G
 	if in.Skip < 0 || in.Skip > MaxLogLines {
 		return nil, out, &toolError{codeBadLogInput, "skip must be between 0 and 100000"}
 	}
+	if in.Skip > 0 && in.Skip >= lines {
+		return nil, out, &toolError{codeBadLogInput, "skip must be smaller than lines: lines covers skip plus the page"}
+	}
 	total := l.total
 	if lines > LongLogLines {
 		total *= 3
@@ -211,7 +231,13 @@ func (l *logTool) getAppLogs(ctx context.Context, req *sdk.CallToolRequest, in G
 	if ok > 0 {
 		budget = MaxLogBytes / ok
 	}
-	var wg sync.WaitGroup
+	var (
+		wg        sync.WaitGroup
+		skipBytes atomic.Int64
+		overflow  atomic.Bool
+	)
+	rctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	for i := range ts {
 		t := &ts[i]
 		results[i] = AppLogs{Name: Sanitize(t.name), Lines: []LogLine{}}
@@ -226,17 +252,39 @@ func (l *logTool) getAppLogs(ctx context.Context, req *sdk.CallToolRequest, in G
 			r.Container = Sanitize(t.ct.ServiceName)
 			r.LinesCapped = capped
 			acc := newLogAcc(budget, strings.ToLower(in.Contains), since, in.Level, in.Skip)
-			err := l.r.AppLogs(ctx, t.app.Name, t.ct.ID, lines, l.quiet, total, acc.add)
-			if err != nil && acc.scanned == 0 {
+			acc.skipBytes, acc.onOverflow = &skipBytes, func() { overflow.Store(true); cancel() }
+			res, err := l.r.AppLogs(rctx, t.app.Name, t.ct.ID, lines, l.quiet, total, acc.add)
+			if acc.overflow {
+				return
+			}
+			if err != nil && acc.scanned == 0 && res.Stop != truenas.StopCtx {
 				l.log.Warn("get_app_logs: reading failed", "app", t.app.Name, "err", err)
 				r.Error = (&logErr{CodeNASError, "TrueNAS did not give the logs; try again later"}).text()
 				return
 			}
-			l.log.Info("app logs read", "app", t.app.Name, "container", t.ct.ServiceName, "lines", acc.scanned, "client", clientOf(req))
+			l.log.Info("app logs read", "app", t.app.Name, "container", t.ct.ServiceName, "lines", acc.scanned, "dropped", res.Dropped, "stop", res.Stop, "client", clientOf(req))
 			acc.finish(r)
+			r.Dropped = res.Dropped
+			switch res.Stop {
+			case truenas.StopTotal:
+				if res.Events > 0 { // lines were still arriving
+					r.Stop = stopTotalTime
+				}
+			case truenas.StopCtx:
+				r.Stop = stopDeadline
+			case truenas.StopEnded:
+				r.Stop = stopError
+				if errors.Is(res.SubErr, truenas.ErrNotConnected) {
+					r.Stop = stopLink
+				}
+			}
+			r.Incomplete = r.Stop != "" || r.Dropped > 0
 		}()
 	}
 	wg.Wait()
+	if overflow.Load() {
+		return nil, out, &toolError{codeBadLogInput, "skip would need too much memory on the server: narrow the read with since, contains or level, or use a smaller skip"}
+	}
 	if len(results) == 1 && results[0].Error != "" {
 		return nil, out, &toolError{CodeNASError, "TrueNAS did not give the logs; try again later"}
 	}
@@ -305,6 +353,11 @@ type logAcc struct {
 	head      int
 	size      int
 	truncated bool
+	// skipBytes is shared by the apps of one call; onOverflow fires when the
+	// delay windows together pass MaxSkipBytes, and the acc then stops.
+	skipBytes  *atomic.Int64
+	onOverflow func()
+	overflow   bool
 }
 
 func newLogAcc(budget int, contains string, since time.Time, level string, skip int) *logAcc {
@@ -319,6 +372,9 @@ func newLogAcc(budget int, contains string, since time.Time, level string, skip 
 }
 
 func (a *logAcc) add(e truenas.LogEvent) {
+	if a.overflow {
+		return
+	}
 	a.scanned++
 	text := CleanLogLine(e.Data) // sanitized and redacted before any match
 	var t time.Time
@@ -342,6 +398,15 @@ func (a *logAcc) add(e truenas.LogEvent) {
 		ln.Time = t.Format(time.RFC3339)
 	}
 	if a.skip > 0 {
+		delta := int64(len(ln.Text) + 1)
+		if len(a.delay) >= a.skip {
+			delta -= int64(len(a.delay[a.dhead].Text) + 1)
+		}
+		if a.skipBytes != nil && a.skipBytes.Add(delta) > MaxSkipBytes {
+			a.overflow = true
+			a.onOverflow()
+			return
+		}
 		if len(a.delay) < a.skip {
 			a.delay = append(a.delay, ln)
 			return

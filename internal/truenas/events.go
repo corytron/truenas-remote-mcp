@@ -36,6 +36,7 @@ type Subscription struct {
 	name     string
 	ch       chan SourceEvent
 	id       json.RawMessage // core.subscribe result, passed back to core.unsubscribe
+	dropped  int             // events lost to a full buffer; guarded by Client.mu
 	lossless bool            // set before registration: wait for the consumer instead of dropping
 	done     bool            // guarded by Client.mu
 	err      error           // guarded by Client.mu; why C closed
@@ -168,6 +169,7 @@ func (c *Client) dispatchSource(params json.RawMessage) bool {
 			if s.lossless {
 				full = append(full, s)
 			} else {
+				s.dropped++
 				c.dropped.Add(1)
 			}
 		}
@@ -192,6 +194,9 @@ func (c *Client) dispatchSource(params json.RawMessage) bool {
 				break
 			}
 			if time.Now().After(deadline) {
+				c.mu.Lock()
+				s.dropped++
+				c.mu.Unlock()
 				c.dropped.Add(1)
 				break
 			}
@@ -248,21 +253,46 @@ type CollectOpts struct {
 // arrived, that error is returned; otherwise the events gathered are.
 func (c *Client) Collect(ctx context.Context, name string, o CollectOpts) ([]SourceEvent, error) {
 	var out []SourceEvent
-	err := c.CollectFunc(ctx, name, o, func(ev SourceEvent) { out = append(out, ev) })
+	_, err := c.CollectFunc(ctx, name, o, func(ev SourceEvent) { out = append(out, ev) })
 	return out, err
+}
+
+// Why a collection stopped (CollectResult.Stop).
+const (
+	StopMax   = "max"   // Max events arrived
+	StopQuiet = "quiet" // silence for Quiet
+	StopTotal = "total" // Total time ran out
+	StopCtx   = "ctx"   // the context ended
+	StopEnded = "ended" // the subscription ended (link lost, or the middleware refused it)
+)
+
+// CollectResult says how a collection ended.
+type CollectResult struct {
+	Stop    string // one of the Stop constants
+	Events  int    // events delivered to fn
+	Dropped int    // events lost to a full buffer on this subscription
+	SubErr  error  // why the subscription ended, when Stop is StopEnded
 }
 
 // CollectFunc is Collect handing each event to fn as it arrives, keeping
 // none: memory stays bounded however many events come (D35). The ctx error
 // is returned when ctx ends first; the events seen so far were already
 // delivered.
-func (c *Client) CollectFunc(ctx context.Context, name string, o CollectOpts, fn func(SourceEvent)) error {
+func (c *Client) CollectFunc(ctx context.Context, name string, o CollectOpts, fn func(SourceEvent)) (CollectResult, error) {
+	var res CollectResult
+	n := 0
 	s, err := c.Subscribe(ctx, name)
 	if err != nil {
-		return err
+		return res, err
 	}
 	defer s.Close()
-	n := 0
+	finish := func(stop string) CollectResult {
+		c.mu.Lock()
+		res.Dropped = s.dropped
+		c.mu.Unlock()
+		res.Stop, res.Events = stop, n
+		return res
+	}
 	var total, quiet <-chan time.Time
 	if o.Total > 0 {
 		t := time.NewTimer(o.Total)
@@ -279,15 +309,16 @@ func (c *Client) CollectFunc(ctx context.Context, name string, o CollectOpts, fn
 		select {
 		case ev, ok := <-s.C:
 			if !ok {
-				if err := s.Err(); err != nil && n == 0 {
-					return err
+				res.SubErr = s.Err()
+				if res.SubErr != nil && n == 0 {
+					return finish(StopEnded), res.SubErr
 				}
-				return nil
+				return finish(StopEnded), nil
 			}
 			n++
 			fn(ev)
 			if o.Max > 0 && n >= o.Max {
-				return nil
+				return finish(StopMax), nil
 			}
 			if qt != nil {
 				if !qt.Stop() {
@@ -299,11 +330,11 @@ func (c *Client) CollectFunc(ctx context.Context, name string, o CollectOpts, fn
 				qt.Reset(o.Quiet)
 			}
 		case <-quiet:
-			return nil
+			return finish(StopQuiet), nil
 		case <-total:
-			return nil
+			return finish(StopTotal), nil
 		case <-ctx.Done():
-			return ctx.Err()
+			return finish(StopCtx), ctx.Err()
 		}
 	}
 }
@@ -347,10 +378,10 @@ func (c *Client) AppsWithContainers(ctx context.Context) ([]AppWithContainers, e
 // as it arrives (nothing is kept here). tail_lines is always a number (null
 // would mean every line); collection stops at that many lines, after quiet
 // of silence, or after total. It never follows.
-func (c *Client) AppLogs(ctx context.Context, app, containerID string, lines int, quiet, total time.Duration, fn func(LogEvent)) error {
+func (c *Client) AppLogs(ctx context.Context, app, containerID string, lines int, quiet, total time.Duration, fn func(LogEvent)) (CollectResult, error) {
 	arg, err := json.Marshal(map[string]any{"app_name": app, "container_id": containerID, "tail_lines": lines})
 	if err != nil {
-		return err
+		return CollectResult{}, err
 	}
 	return c.CollectFunc(ctx, SourceAppLogs+":"+string(arg), CollectOpts{Max: lines, Quiet: quiet, Total: total}, func(ev SourceEvent) {
 		if ev.Kind != EventAdded {
@@ -370,6 +401,6 @@ func (c *Client) AppLogs(ctx context.Context, app, containerID string, lines int
 // AppLogsAll is AppLogs gathering every line (tests and small reads only).
 func (c *Client) AppLogsAll(ctx context.Context, app, containerID string, lines int, quiet, total time.Duration) ([]LogEvent, error) {
 	var out []LogEvent
-	err := c.AppLogs(ctx, app, containerID, lines, quiet, total, func(e LogEvent) { out = append(out, e) })
+	_, err := c.AppLogs(ctx, app, containerID, lines, quiet, total, func(e LogEvent) { out = append(out, e) })
 	return out, err
 }

@@ -65,9 +65,17 @@
               "count": {
                 "type": "integer"
               },
+              "dropped": {
+                "description": "lines lost because the server could not keep up with TrueNAS",
+                "type": "integer"
+              },
               "error": {
                 "description": "why this app was not read: a code, then a message",
                 "type": "string"
+              },
+              "incomplete": {
+                "description": "true when this app's read did not finish cleanly or lost lines: what is shown is only part of the log",
+                "type": "boolean"
               },
               "lines": {
                 "items": {
@@ -110,6 +118,10 @@
               "scanned": {
                 "description": "lines read from TrueNAS",
                 "type": "integer"
+              },
+              "stop": {
+                "description": "with incomplete: why the read stopped early: deadline, link, total_time or error",
+                "type": "string"
               },
               "truncated": {
                 "description": "true when older lines were dropped to fit this app's share of the 64 KiB limit",

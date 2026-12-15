@@ -11,7 +11,7 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ### Added
 - `get_overview`: one call for "what is going on" (alerts, app updates, app states, system and certificates, pools, snapshot tasks, the last day's changes), read at the same time; a part that cannot be read is named in `errors` and the rest still answers (#124).
-- `get_app_logs` reads up to 100,000 lines per app, with `contains`, `since` and `level` filters, `scanned` and `matched` counts, and paging with `skip` and `next_skip` past the 64 KiB answer cap (#124).
+- `get_app_logs` reads up to 100,000 lines per app, with `contains`, `since` and `level` filters, `scanned` and `matched` counts, and paging with `skip` and `next_skip` past the 64 KiB answer cap. A read that ends early or loses lines says so per app (`incomplete`, `stop`, `dropped`); `skip` must be smaller than `lines` and is limited to 8 MiB of memory per call (#124).
 
 ### Changed
 - A shorter tool list (about 9.4 KB of descriptions down to about 5.3 KB): the untrusted-data warning is in the server instructions once, which also point to `get_overview` first (#124).

@@ -1,7 +1,11 @@
 package mcp
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"github.com/corytron/truenas-remote-mcp/test/fake"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"strings"
 	"testing"
 	"time"
@@ -174,5 +178,130 @@ func TestGetAppLogsInputChecks(t *testing.T) {
 		if got := errCode(t, call(t, cs, "get_app_logs", in)); got != "invalid_input" {
 			t.Fatalf("%v: %q", in, got)
 		}
+	}
+}
+
+// stubLogs is a LogReader whose AppLogs feeds a few lines and then ends the
+// way the test says.
+type stubLogs struct {
+	LogReader
+	res truenas.CollectResult
+	err error
+	n   int
+}
+
+func (s *stubLogs) AppLogs(_ context.Context, _, _ string, _ int, _, _ time.Duration, fn func(truenas.LogEvent)) (truenas.CollectResult, error) {
+	for i := 0; i < s.n; i++ {
+		fn(truenas.LogEvent{Data: fmt.Sprintf("line %d", i)})
+	}
+	r := s.res
+	r.Events = s.n
+	return r, s.err
+}
+
+func stubRig(t *testing.T, st *stubLogs) *sdk.ClientSession {
+	r, _ := multiLogsRig(t, func(l LogReader) LogReader { st.LogReader = l; return st })
+	return r.session(t)
+}
+
+// A read that did not end normally says so, with what it read (D35).
+func TestGetAppLogsIncompleteStops(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		st         stubLogs
+		incomplete bool
+		stop       string
+		dropped    float64
+	}{
+		{"max", stubLogs{res: truenas.CollectResult{Stop: truenas.StopMax}, n: 3}, false, "", 0},
+		{"quiet", stubLogs{res: truenas.CollectResult{Stop: truenas.StopQuiet}, n: 3}, false, "", 0},
+		{"total, nothing arriving", stubLogs{res: truenas.CollectResult{Stop: truenas.StopTotal}}, false, "", 0},
+		{"total while arriving", stubLogs{res: truenas.CollectResult{Stop: truenas.StopTotal}, n: 3}, true, "total_time", 0},
+		{"deadline", stubLogs{res: truenas.CollectResult{Stop: truenas.StopCtx}, err: context.DeadlineExceeded, n: 3}, true, "deadline", 0},
+		{"cancel", stubLogs{res: truenas.CollectResult{Stop: truenas.StopCtx}, err: context.Canceled, n: 3}, true, "deadline", 0},
+		{"link", stubLogs{res: truenas.CollectResult{Stop: truenas.StopEnded, SubErr: truenas.ErrNotConnected}, n: 3}, true, "link", 0},
+		{"subscription error", stubLogs{res: truenas.CollectResult{Stop: truenas.StopEnded, SubErr: errors.New("subscription ended: x")}, n: 3}, true, "error", 0},
+		{"dropped", stubLogs{res: truenas.CollectResult{Stop: truenas.StopQuiet, Dropped: 7}, n: 3}, true, "", 7},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			st := c.st
+			cs := stubRig(t, &st)
+			m := structured(t, call(t, cs, "get_app_logs", map[string]any{"name": "jellyfin"}))
+			a := m["apps"].([]any)[0].(map[string]any)
+			inc, _ := a["incomplete"].(bool)
+			stop, _ := a["stop"].(string)
+			dr, _ := a["dropped"].(float64)
+			if inc != c.incomplete || stop != c.stop || dr != c.dropped || a["count"] != float64(st.n) {
+				t.Fatalf("incomplete %v stop %q dropped %v count %v: %v", inc, stop, dr, a["count"], a)
+			}
+		})
+	}
+}
+
+// A consumer that stalls makes the client count the events it had to drop.
+func TestAppLogsCountsDroppedEvents(t *testing.T) {
+	s := fake.New(fake.Options{Roles: []string{fake.RoleAlertListRead, fake.RoleAppsRead}})
+	defer s.Close()
+	s.SeedLogApps()
+	n := 16384 + 6 // the subscription buffer, a few more
+	ls := make([]string, n)
+	for i := range ls {
+		ls[i] = fmt.Sprintf("line %d", i)
+	}
+	s.SetLogs("c-jf", ls...)
+	c, err := truenas.New(truenas.Config{URL: s.URL(), Username: s.Username(), APIKey: s.APIKey(), Fingerprint: s.Fingerprint(), RequestTimeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = c.Run(ctx) }()
+	for _, _, st := c.Snapshot(); !st.Live(); _, _, st = c.Snapshot() {
+		time.Sleep(5 * time.Millisecond)
+	}
+	release := make(chan struct{})
+	time.AfterFunc(stallFor, func() { close(release) })
+	first := true
+	res, err := c.AppLogs(ctx, "jellyfin", "c-jf", n+10, time.Second, 30*time.Second, func(truenas.LogEvent) {
+		if first {
+			first = false
+			<-release // the first line stalls the consumer
+		}
+	})
+	if err != nil || res.Dropped == 0 {
+		t.Fatalf("dropped %d, err %v (stop %s, %d events)", res.Dropped, err, res.Stop, res.Events)
+	}
+}
+
+func TestGetAppLogsSkipLimits(t *testing.T) {
+	r, s := multiLogsRig(t, nil)
+	cs := r.session(t)
+	// skip must be smaller than lines.
+	for _, in := range []map[string]any{
+		{"name": "jellyfin", "lines": 100, "skip": 100},
+		{"name": "jellyfin", "skip": 500}, // lines default 100
+	} {
+		if got := errCode(t, call(t, cs, "get_app_logs", in)); got != "invalid_input" {
+			t.Fatalf("%v: %q", in, got)
+		}
+	}
+	// The skip windows of one call may hold at most MaxSkipBytes together.
+	old := MaxSkipBytes
+	MaxSkipBytes = 20000
+	t.Cleanup(func() { MaxSkipBytes = old })
+	long := strings.Repeat("x", 500)
+	ls := make([]string, 200)
+	for i := range ls {
+		ls[i] = fmt.Sprintf("%s %d", long, i)
+	}
+	s.SetLogs("c-jf", ls...)
+	s.SetLogs("c-gt", ls...)
+	res := call(t, cs, "get_app_logs", map[string]any{"names": []string{"jellyfin", "gitea"}, "lines": 1000, "skip": 30})
+	if got := errCode(t, res); got != "invalid_input" || !strings.Contains(text(res), "since, contains or level") {
+		t.Fatalf("over the byte cap: %s", text(res))
+	}
+	// Within the cap it reads.
+	if r := call(t, cs, "get_app_logs", map[string]any{"name": "jellyfin", "lines": 1000, "skip": 10}); r.IsError {
+		t.Fatalf("within the cap: %s", text(r))
 	}
 }
