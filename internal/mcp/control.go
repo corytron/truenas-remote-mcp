@@ -77,17 +77,13 @@ type controlTool struct {
 	sem          chan struct{} // at most ControlConcurrency jobs at once
 }
 
-const controlDescription = "Start, stop or redeploy one or more installed TrueNAS apps (names: 1 to 25 exact app names; name with one app also works). Put every app the user named into ONE call (names), not one call per app: they run at the same time. " +
-	"action is start (from STOPPED or CRASHED), stop (from RUNNING, DEPLOYING or CRASHED) or redeploy (any state but STOPPING), the same for every app of the call. " +
-	"To restart an app, use redeploy: it recreates the app's containers, which is what restarting means for a TrueNAS app (one action, one confirmation; no need to stop then start). " +
-	"Always call it first without confirm to get a preview (each app's current state and the action) for the whole set, and show it to the user. " +
-	"Call it with confirm=true only on apps the user named in this conversation and asked you to start, stop or redeploy, " +
-	"or when a scheduled routine's instructions explicitly allow that action for those apps. Never act on your own initiative. " +
-	"Stopping or redeploying interrupts the app. The server's own app is refused (error 'own_app'). " +
-	"The apps of one call run in parallel (up to eight at a time, the rest wait): apps that depend on each other, such as a downloader and the VPN it routes through, " +
-	"may briefly fail health checks, so act on those in separate calls, in order. " +
-	"Each result carries its own error (for example 'busy' when that app already has a job running, shared with update_app); one app's error does not stop the others. " +
-	"If an app's state is RUNNING (or QUEUED) its job continues on the NAS; check list_apps later. " + untrustedNote
+const controlDescription = "Start, stop or redeploy installed TrueNAS apps (names: 1 to 25 exact names). Put every app the user named into ONE call, not one call per app. " +
+	"action: start (from STOPPED or CRASHED), stop (from RUNNING, DEPLOYING or CRASHED) or redeploy (any state but STOPPING); one action per call. To restart an app, use redeploy: it is the restart, no stop then start. " +
+	"Call first without confirm for a preview and show it to the user. " +
+	"Call with confirm=true only on apps the user named and asked you to act on, or when a scheduled routine's instructions explicitly allow that action for those apps. Never act on your own initiative. " +
+	"Stop and redeploy interrupt the app. The server's own app is refused (own_app). " +
+	"Apps run in parallel: apps that depend on each other (a downloader and its VPN) may fail health checks, so act on those in separate calls, in order. " +
+	"Each app has its own result or error (busy, ...). If an app is RUNNING or QUEUED its job continues on the NAS: check list_apps later. " + untrustedShort
 
 func (c *controlTool) register(s *sdk.Server) {
 	f := false

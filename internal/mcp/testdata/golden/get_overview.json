@@ -1,0 +1,120 @@
+{
+  "alerts": {
+    "counts": {
+      "CRITICAL": 1,
+      "INFO": 1,
+      "WARNING": 1
+    },
+    "items": [
+      {
+        "first_seen": "2026-12-01T10:00:00Z",
+        "id": "a2",
+        "klass": "Pool",
+        "last_occurrence": "2026-12-01T10:01:00Z",
+        "level": "CRITICAL",
+        "level_meaning": "A failure in progress that needs prompt attention (e.g. a degraded pool)",
+        "level_rank": 5,
+        "text": "pool bad"
+      },
+      {
+        "first_seen": "2026-12-01T10:00:00Z",
+        "id": "a1",
+        "klass": "Smart",
+        "last_occurrence": "2026-12-01T10:01:00Z",
+        "level": "WARNING",
+        "level_meaning": "Something needs attention soon",
+        "level_rank": 3,
+        "text": "disk warm"
+      },
+      {
+        "first_seen": "2026-12-01T10:00:00Z",
+        "id": "a3",
+        "klass": "X",
+        "last_occurrence": "2026-12-01T10:01:00Z",
+        "level": "INFO",
+        "level_meaning": "Informational; no action needed",
+        "level_rank": 1,
+        "text": "hello"
+      }
+    ]
+  },
+  "app_updates": {
+    "apps": [
+      {
+        "custom_app": true,
+        "installed_version": "2.0.0",
+        "name": "adguard",
+        "state": "STOPPED",
+        "update_kind": "image"
+      },
+      {
+        "custom_app": false,
+        "installed_version": "29.0.1_1.2.3",
+        "name": "nextcloud",
+        "state": "RUNNING",
+        "update_kind": "version"
+      }
+    ],
+    "count": 2
+  },
+  "apps": {
+    "by_state": {
+      "RUNNING": 2,
+      "STOPPED": 1
+    },
+    "count": 3,
+    "not_running": [
+      {
+        "name": "adguard",
+        "state": "STOPPED"
+      }
+    ]
+  },
+  "changes": {
+    "count_24h": 0,
+    "latest": []
+  },
+  "errors": [],
+  "last_sync": "2026-12-01T11:00:00Z",
+  "pools": [
+    {
+      "healthy": false,
+      "name": "tank",
+      "status": "DEGRADED",
+      "used_percent": 33.3
+    }
+  ],
+  "reachable": true,
+  "snapshot_tasks": {
+    "count": 2,
+    "failed": [
+      {
+        "dataset": "apps/nextcloud",
+        "enabled": true,
+        "error": "dataset is busy",
+        "id": 1,
+        "last_run": "2026-12-01T10:00:00Z",
+        "naming_schema": "auto-%Y-%m-%d_%H-%M",
+        "recursive": false,
+        "retention": {
+          "unit": "MONTH",
+          "value": 1
+        },
+        "schedule": "0 0 * * *",
+        "state": "ERROR"
+      }
+    ]
+  },
+  "system": {
+    "certificates_expiring": [],
+    "reboot_reasons": [
+      {
+        "code": "FIRMWARE",
+        "reason": "firmware changed"
+      }
+    ],
+    "reboot_required": true,
+    "update_available": true,
+    "version": "TrueNAS-25.10.8"
+  }
+}

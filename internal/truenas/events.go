@@ -32,15 +32,23 @@ type SourceEvent struct {
 type Subscription struct {
 	C <-chan SourceEvent
 
-	c    *Client
-	name string
-	ch   chan SourceEvent
-	id   json.RawMessage // core.subscribe result, passed back to core.unsubscribe
-	done bool            // guarded by Client.mu
-	err  error           // guarded by Client.mu; why C closed
+	c        *Client
+	name     string
+	ch       chan SourceEvent
+	id       json.RawMessage // core.subscribe result, passed back to core.unsubscribe
+	lossless bool            // set before registration: wait for the consumer instead of dropping
+	done     bool            // guarded by Client.mu
+	err      error           // guarded by Client.mu; why C closed
 }
 
 const subBuffer = 1024
+
+// logBuffer is the buffer of an app log subscription.
+const logBuffer = 16384
+
+// backpressureWait is how long the read loop waits for a slow consumer of a
+// lossless subscription before dropping the event.
+const backpressureWait = 250 * time.Millisecond
 
 // Err is why C was closed: nil after Close, ErrNotConnected if the session
 // ended, or the middleware's notify_unsubscribed error.
@@ -58,8 +66,12 @@ func (c *Client) Subscribe(ctx context.Context, name string) (*Subscription, err
 	if !readSources[strings.SplitN(name, ":", 2)[0]] {
 		return nil, ErrSourceRefused
 	}
-	ch := make(chan SourceEvent, subBuffer)
-	s := &Subscription{C: ch, c: c, name: name, ch: ch}
+	buf := subBuffer
+	if strings.HasPrefix(name, SourceAppLogs) {
+		buf = logBuffer // a long tail arrives in a burst
+	}
+	ch := make(chan SourceEvent, buf)
+	s := &Subscription{C: ch, c: c, name: name, ch: ch, lossless: strings.HasPrefix(name, SourceAppLogs)}
 	c.mu.Lock()
 	if c.conn == nil {
 		c.mu.Unlock()
@@ -142,17 +154,48 @@ func (c *Client) dispatchSource(params json.RawMessage) bool {
 		return false
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	list := c.subs[u.Collection]
+	list := append([]*Subscription(nil), c.subs[u.Collection]...)
 	if len(list) == 0 {
+		c.mu.Unlock()
 		return false
 	}
 	ev := SourceEvent{Kind: u.kind(), Fields: u.Fields}
+	var full []*Subscription
 	for _, s := range list {
 		select {
 		case s.ch <- ev:
 		default:
-			c.dropped.Add(1)
+			if s.lossless {
+				full = append(full, s)
+			} else {
+				c.dropped.Add(1)
+			}
+		}
+	}
+	c.mu.Unlock()
+	// A lossless subscription (app logs: a long tail must not lose lines)
+	// makes the read loop wait for its consumer, up to backpressureWait.
+	for _, s := range full {
+		deadline := time.Now().Add(backpressureWait)
+		for {
+			c.mu.Lock()
+			sent := s.done
+			if !sent {
+				select {
+				case s.ch <- ev:
+					sent = true
+				default:
+				}
+			}
+			c.mu.Unlock()
+			if sent {
+				break
+			}
+			if time.Now().After(deadline) {
+				c.dropped.Add(1)
+				break
+			}
+			time.Sleep(time.Millisecond)
 		}
 	}
 	return true
@@ -204,12 +247,22 @@ type CollectOpts struct {
 // then unsubscribes. If the subscription ended with an error and no events
 // arrived, that error is returned; otherwise the events gathered are.
 func (c *Client) Collect(ctx context.Context, name string, o CollectOpts) ([]SourceEvent, error) {
+	var out []SourceEvent
+	err := c.CollectFunc(ctx, name, o, func(ev SourceEvent) { out = append(out, ev) })
+	return out, err
+}
+
+// CollectFunc is Collect handing each event to fn as it arrives, keeping
+// none: memory stays bounded however many events come (D35). The ctx error
+// is returned when ctx ends first; the events seen so far were already
+// delivered.
+func (c *Client) CollectFunc(ctx context.Context, name string, o CollectOpts, fn func(SourceEvent)) error {
 	s, err := c.Subscribe(ctx, name)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer s.Close()
-	var out []SourceEvent
+	n := 0
 	var total, quiet <-chan time.Time
 	if o.Total > 0 {
 		t := time.NewTimer(o.Total)
@@ -226,14 +279,15 @@ func (c *Client) Collect(ctx context.Context, name string, o CollectOpts) ([]Sou
 		select {
 		case ev, ok := <-s.C:
 			if !ok {
-				if err := s.Err(); err != nil && len(out) == 0 {
-					return nil, err
+				if err := s.Err(); err != nil && n == 0 {
+					return err
 				}
-				return out, nil
+				return nil
 			}
-			out = append(out, ev)
-			if o.Max > 0 && len(out) >= o.Max {
-				return out, nil
+			n++
+			fn(ev)
+			if o.Max > 0 && n >= o.Max {
+				return nil
 			}
 			if qt != nil {
 				if !qt.Stop() {
@@ -245,11 +299,11 @@ func (c *Client) Collect(ctx context.Context, name string, o CollectOpts) ([]Sou
 				qt.Reset(o.Quiet)
 			}
 		case <-quiet:
-			return out, nil
+			return nil
 		case <-total:
-			return out, nil
+			return nil
 		case <-ctx.Done():
-			return out, ctx.Err()
+			return ctx.Err()
 		}
 	}
 }
@@ -289,31 +343,33 @@ func (c *Client) AppsWithContainers(ctx context.Context) ([]AppWithContainers, e
 }
 
 // AppLogs reads the newest lines of one container through the
-// app.container_log_follow event source (APPS_READ): tail_lines is always a
-// number (null would mean every line), and collection stops at that many
-// lines, after quiet of silence, or after total. It never follows.
-func (c *Client) AppLogs(ctx context.Context, app, containerID string, lines int, quiet, total time.Duration) ([]LogEvent, error) {
+// app.container_log_follow event source (APPS_READ), handing each line to fn
+// as it arrives (nothing is kept here). tail_lines is always a number (null
+// would mean every line); collection stops at that many lines, after quiet
+// of silence, or after total. It never follows.
+func (c *Client) AppLogs(ctx context.Context, app, containerID string, lines int, quiet, total time.Duration, fn func(LogEvent)) error {
 	arg, err := json.Marshal(map[string]any{"app_name": app, "container_id": containerID, "tail_lines": lines})
 	if err != nil {
-		return nil, err
+		return err
 	}
-	evs, err := c.Collect(ctx, SourceAppLogs+":"+string(arg), CollectOpts{Max: lines, Quiet: quiet, Total: total})
-	if err != nil {
-		return nil, err
-	}
-	out := make([]LogEvent, 0, len(evs))
-	for _, ev := range evs {
+	return c.CollectFunc(ctx, SourceAppLogs+":"+string(arg), CollectOpts{Max: lines, Quiet: quiet, Total: total}, func(ev SourceEvent) {
 		if ev.Kind != EventAdded {
-			continue
+			return
 		}
 		var f struct {
 			Data      string  `json:"data"`
 			Timestamp *string `json:"timestamp"`
 		}
 		if json.Unmarshal(ev.Fields, &f) != nil {
-			continue
+			return
 		}
-		out = append(out, LogEvent{Data: f.Data, Timestamp: f.Timestamp})
-	}
-	return out, nil
+		fn(LogEvent{Data: f.Data, Timestamp: f.Timestamp})
+	})
+}
+
+// AppLogsAll is AppLogs gathering every line (tests and small reads only).
+func (c *Client) AppLogsAll(ctx context.Context, app, containerID string, lines int, quiet, total time.Duration) ([]LogEvent, error) {
+	var out []LogEvent
+	err := c.AppLogs(ctx, app, containerID, lines, quiet, total, func(e LogEvent) { out = append(out, e) })
+	return out, err
 }

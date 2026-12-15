@@ -25,35 +25,45 @@
           "time": "2026-12-14T10:00:04Z"
         }
       ],
+      "matched": 5,
       "name": "jellyfin",
+      "scanned": 5,
       "truncated": false
     },
     {
       "count": 0,
       "error": "unknown_app: no installed app has exactly that name; use a name from list_apps",
       "lines": [],
+      "matched": 0,
       "name": "nope",
+      "scanned": 0,
       "truncated": false
     },
     {
       "count": 0,
       "error": "not_running: that app is STOPPED; TrueNAS gives logs only for a running, deploying or crashed app",
       "lines": [],
+      "matched": 0,
       "name": "adguard",
+      "scanned": 0,
       "truncated": false
     },
     {
       "count": 0,
       "error": "own_app: that is this server's own app; its log is not available through this tool",
       "lines": [],
+      "matched": 0,
       "name": "mcp",
+      "scanned": 0,
       "truncated": false
     },
     {
       "count": 0,
       "error": "choose_container: that app has several containers; pass container as one of: web, db",
       "lines": [],
+      "matched": 0,
       "name": "nextcloud",
+      "scanned": 0,
       "truncated": false
     }
   ],

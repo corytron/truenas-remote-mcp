@@ -392,3 +392,28 @@ func (s *Store) PoolCapacity(pool string, since time.Time) ([]CapacitySample, er
 	}
 	return out, nil
 }
+
+// Recent reports how many journal entries are at or after since, and the
+// newest n of them, newest first (get_overview, D35).
+func (s *Store) Recent(since time.Time, n int) (int, []Entry, error) {
+	count := 0
+	latest := []Entry{}
+	err := s.db.View(func(tx *bolt.Tx) error {
+		c := tx.Bucket(bJournal).Cursor()
+		for k, v := c.Last(); k != nil; k, v = c.Prev() {
+			var e Entry
+			if err := json.Unmarshal(v, &e); err != nil {
+				return fmt.Errorf("changes: corrupt journal entry: %w", err)
+			}
+			if e.At < since.Unix() {
+				break
+			}
+			count++
+			if len(latest) < n {
+				latest = append(latest, e)
+			}
+		}
+		return nil
+	})
+	return count, latest, err
+}

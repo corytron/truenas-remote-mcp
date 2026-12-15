@@ -9,6 +9,19 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ## Unreleased
 
+### Added
+- `get_overview`: one call for "what is going on" (alerts, app updates, app states, system and certificates, pools, snapshot tasks, the last day's changes), read at the same time; a part that cannot be read is named in `errors` and the rest still answers (#124).
+- `get_app_logs` reads up to 100,000 lines per app, with `contains`, `since` and `level` filters, `scanned` and `matched` counts, and paging with `skip` and `next_skip` past the 64 KiB answer cap (#124).
+
+### Changed
+- A shorter tool list (about 9.4 KB of descriptions down to about 5.3 KB): the untrusted-data warning is in the server instructions once, which also point to `get_overview` first (#124).
+- Every tool call is bounded to 85 s and answers `timeout` (for update and control, with a note that the job may still be running; check `list_apps`); a crash in a tool answers `internal` and is logged instead of cutting the connection. The `tool call` log line gains `bytes` (#124).
+- A read that fails because the link to the NAS dropped mid-call waits for the reconnect and tries once more (#124).
+
+### Fixed
+- `last_sync` no longer looks a day old while the link is live: it now moves on every successful keepalive and applied alert event, and means "the alert mirror was last confirmed current" (#124).
+- `get_app_logs` no longer cuts `lines` silently: values above the maximum say so with `lines_capped` (#124).
+
 ## 1.0 beta 13 (2026-12-14)
 
 Faster answers: the connector hears the moment a job ends on the NAS, log reads and repeat stats calls return sooner, and every tool call is timed in the log.

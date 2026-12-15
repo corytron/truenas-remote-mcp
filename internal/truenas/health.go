@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Health reads (design §4, D30). Every query that has a select lists its
@@ -220,11 +221,38 @@ type Certificate struct {
 	Expired bool   `json:"expired"`
 }
 
+// RetryWait is how often a read waits for the reconnect to be up.
+var RetryWait = 50 * time.Millisecond
+
+// query is a read: when the link drops under it (ErrLinkDropped; not an
+// error reply, not a refusal, not "not connected" before sending) it waits
+// for the reconnect and asks once more, inside ctx (D35). Writes never use it.
 func (c *Client) query(ctx context.Context, method string, params any, out any) error {
-	if err := c.call(ctx, method, params, out); err != nil {
+	err := c.call(ctx, method, params, out)
+	if errors.Is(err, ErrLinkDropped) && c.waitConnected(ctx) {
+		err = c.call(ctx, method, params, out)
+	}
+	if err != nil {
 		return mapAuthz(method, err)
 	}
 	return nil
+}
+
+// waitConnected waits until RPC is usable again; false when ctx ends first.
+func (c *Client) waitConnected(ctx context.Context) bool {
+	for {
+		c.mu.Lock()
+		up := c.conn != nil
+		c.mu.Unlock()
+		if up {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(RetryWait):
+		}
+	}
 }
 
 func sel(fields ...string) []any {

@@ -51,10 +51,20 @@ func TestCleanLogLine(t *testing.T) {
 	}
 }
 
+func runAcc(evs []truenas.LogEvent, budget int) ([]LogLine, bool) {
+	a := newLogAcc(budget, "", time.Time{}, "", 0)
+	for _, e := range evs {
+		a.add(e)
+	}
+	var r AppLogs
+	a.finish(&r)
+	return r.Lines, r.Truncated
+}
+
 func TestBuildLogLinesCap(t *testing.T) {
 	ts := "2026-12-14T11:00:01.5+01:00"
 	evs := []truenas.LogEvent{{Data: "a", Timestamp: &ts}, {Data: "b"}}
-	ls, tr := buildLogLines(evs, MaxLogBytes)
+	ls, tr := runAcc(evs, MaxLogBytes)
 	if tr || len(ls) != 2 || ls[0].Time != "2026-12-14T10:00:01Z" || ls[1].Time != "" {
 		t.Fatalf("small: %+v %v", ls, tr)
 	}
@@ -63,7 +73,7 @@ func TestBuildLogLinesCap(t *testing.T) {
 	for i := 0; i < 40; i++ {
 		evs = append(evs, truenas.LogEvent{Data: strings.Repeat("x", 1999) + string(rune('a'+i%26))})
 	}
-	ls, tr = buildLogLines(evs, MaxLogBytes)
+	ls, tr = runAcc(evs, MaxLogBytes)
 	if !tr || len(ls) != 32 || ls[len(ls)-1].Text != evs[39].Data[:1999]+"n" {
 		t.Fatalf("capped: %d lines, truncated %v", len(ls), tr)
 	}
@@ -133,13 +143,16 @@ func TestGetAppLogsEndToEnd(t *testing.T) {
 	if tails := s.LogSubscribes(); tails[0] != DefaultLogLines {
 		t.Fatalf("default tail: %v", tails)
 	}
-	// Multi-container app with a container named; lines clamped to 500.
-	m = structured(t, call(t, cs, "get_app_logs", map[string]any{"name": "nextcloud", "container": "db", "lines": 9999}))
+	// Multi-container app with a container named; lines clamped to 100000.
+	m = structured(t, call(t, cs, "get_app_logs", map[string]any{"name": "nextcloud", "container": "db", "lines": 200000}))
 	if m["apps"].([]any)[0].(map[string]any)["container"] != "db" {
 		t.Fatalf("container: %v", m)
 	}
 	if tails := s.LogSubscribes(); tails[len(tails)-1] != MaxLogLines {
 		t.Fatalf("clamped tail: %v", tails)
+	}
+	if m["apps"].([]any)[0].(map[string]any)["lines_capped"] != true {
+		t.Fatalf("lines_capped missing: %v", m)
 	}
 	call(t, cs, "get_app_logs", map[string]any{"name": "jellyfin", "lines": 2})
 	if tails := s.LogSubscribes(); tails[len(tails)-1] != 2 {
@@ -217,17 +230,23 @@ type gate struct {
 	once    sync.Once
 }
 
-func (g *gate) AppLogs(ctx context.Context, app, cid string, lines int, q, tot time.Duration) ([]truenas.LogEvent, error) {
+func (g *gate) AppLogs(ctx context.Context, app, cid string, lines int, q, tot time.Duration, fn func(truenas.LogEvent)) error {
 	if g.started.Add(1) >= g.n {
 		g.once.Do(func() { close(g.open) })
 	}
 	select {
 	case <-g.open:
 	case <-time.After(3 * time.Second):
-		return nil, errors.New("reads did not overlap")
+		return errors.New("reads did not overlap")
 	}
-	return g.LogReader.AppLogs(ctx, app, cid, lines, q, tot)
+	return g.LogReader.AppLogs(ctx, app, cid, lines, q, tot, fn)
 }
+
+// testLogTotal is the collection time of the multi-app rig.
+var (
+	testLogTotal = 5 * time.Second
+	testLogQuiet = 300 * time.Millisecond
+)
 
 func multiLogsRig(t *testing.T, wrap func(LogReader) LogReader) (*rig, *fake.Server) {
 	t.Helper()
@@ -236,7 +255,7 @@ func multiLogsRig(t *testing.T, wrap func(LogReader) LogReader) (*rig, *fake.Ser
 		if wrap != nil {
 			o.Logs = wrap(o.Logs)
 		}
-		o.LogQuiet, o.LogTotal = 300*time.Millisecond, 5*time.Second
+		o.LogQuiet, o.LogTotal = testLogQuiet, testLogTotal
 	})
 	s.SeedLogApps()
 	s.SetApp("gitea", "1.0.0")
