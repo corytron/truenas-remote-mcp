@@ -583,11 +583,27 @@
           "additionalProperties": false,
           "properties": {
             "counts": {
-              "additionalProperties": {
-                "type": "integer"
+              "description": "alerts per level, most severe first",
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "count": {
+                    "type": "integer"
+                  },
+                  "level": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "level",
+                  "count"
+                ],
+                "type": "object"
               },
-              "description": "alerts per level",
-              "type": "object"
+              "type": [
+                "null",
+                "array"
+              ]
             },
             "items": {
               "description": "most severe first, at most 10",
@@ -698,10 +714,27 @@
           "additionalProperties": false,
           "properties": {
             "by_state": {
-              "additionalProperties": {
-                "type": "integer"
+              "description": "apps per state, most first",
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "count": {
+                    "type": "integer"
+                  },
+                  "state": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "state",
+                  "count"
+                ],
+                "type": "object"
               },
-              "type": "object"
+              "type": [
+                "null",
+                "array"
+              ]
             },
             "count": {
               "type": "integer"

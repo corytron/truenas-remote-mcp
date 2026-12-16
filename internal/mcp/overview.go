@@ -26,8 +26,21 @@ const (
 
 // OverviewAlerts is the alert part.
 type OverviewAlerts struct {
-	Counts map[string]int `json:"counts" jsonschema:"alerts per level"`
-	Items  []Alert        `json:"items" jsonschema:"most severe first, at most 10"`
+	Counts []LevelCount `json:"counts" jsonschema:"alerts per level, most severe first"`
+	Items  []Alert      `json:"items" jsonschema:"most severe first, at most 10"`
+}
+
+// LevelCount is how many alerts have one level. Counts are lists, not maps:
+// claude.ai drops a tool whose schema has a map (#129).
+type LevelCount struct {
+	Level string `json:"level"`
+	Count int    `json:"count"`
+}
+
+// StateCount is how many apps are in one state.
+type StateCount struct {
+	State string `json:"state"`
+	Count int    `json:"count"`
 }
 
 // OverviewUpdates is the app update part.
@@ -44,9 +57,9 @@ type OverviewApp struct {
 
 // OverviewApps is the app part.
 type OverviewApps struct {
-	Count      int            `json:"count"`
-	ByState    map[string]int `json:"by_state"`
-	NotRunning []OverviewApp  `json:"not_running" jsonschema:"apps not RUNNING, at most 10"`
+	Count      int           `json:"count"`
+	ByState    []StateCount  `json:"by_state" jsonschema:"apps per state, most first"`
+	NotRunning []OverviewApp `json:"not_running" jsonschema:"apps not RUNNING, at most 10"`
 }
 
 // OverviewSystem is the system part.
@@ -112,9 +125,9 @@ func partCode(err error) string {
 func (t *tools) getOverview(ctx context.Context, req *sdk.CallToolRequest, _ struct{}) (*sdk.CallToolResult, GetOverviewOut, error) {
 	_, _, st := t.src.Snapshot()
 	out := GetOverviewOut{Link: t.link(st), Errors: []OverviewError{}, Pools: []OverviewPool{}}
-	out.Alerts = OverviewAlerts{Counts: map[string]int{}, Items: []Alert{}}
+	out.Alerts = OverviewAlerts{Counts: []LevelCount{}, Items: []Alert{}}
 	out.AppUpdates.Apps = []AppUpdate{}
-	out.Apps = OverviewApps{ByState: map[string]int{}, NotRunning: []OverviewApp{}}
+	out.Apps = OverviewApps{ByState: []StateCount{}, NotRunning: []OverviewApp{}}
 	out.System = OverviewSystem{RebootReasons: []RebootReason{}, CertificatesExpiring: []Certificate{}}
 	out.SnapshotTasks.Failed = []SnapshotTask{}
 	out.Changes.Latest = []Change{}
@@ -174,8 +187,19 @@ func (t *tools) getOverview(ctx context.Context, req *sdk.CallToolRequest, _ str
 	failed := func(i int) bool { return errs[i] != nil }
 
 	if !failed(0) {
+		// al.Alerts is most severe first, so first appearance keeps that order.
 		for _, a := range al.Alerts {
-			out.Alerts.Counts[a.Level]++
+			found := false
+			for i := range out.Alerts.Counts {
+				if out.Alerts.Counts[i].Level == a.Level {
+					out.Alerts.Counts[i].Count++
+					found = true
+					break
+				}
+			}
+			if !found {
+				out.Alerts.Counts = append(out.Alerts.Counts, LevelCount{Level: a.Level, Count: 1})
+			}
 		}
 		out.Alerts.Items = append(out.Alerts.Items, al.Alerts[:min(OverviewItems, len(al.Alerts))]...)
 	}
@@ -185,12 +209,23 @@ func (t *tools) getOverview(ctx context.Context, req *sdk.CallToolRequest, _ str
 	}
 	if !failed(2) {
 		out.Apps.Count = ap.Count
+		by := map[string]int{}
 		for _, a := range ap.Apps {
-			out.Apps.ByState[a.State]++
+			by[a.State]++
 			if a.State != "RUNNING" && len(out.Apps.NotRunning) < OverviewItems {
 				out.Apps.NotRunning = append(out.Apps.NotRunning, OverviewApp{Name: a.Name, State: a.State})
 			}
 		}
+		for st, n := range by {
+			out.Apps.ByState = append(out.Apps.ByState, StateCount{State: st, Count: n})
+		}
+		sort.Slice(out.Apps.ByState, func(i, j int) bool {
+			a, b := out.Apps.ByState[i], out.Apps.ByState[j]
+			if a.Count != b.Count {
+				return a.Count > b.Count
+			}
+			return a.State < b.State
+		})
 	}
 	if !failed(3) {
 		out.System.Version, out.System.UpdateAvailable = sys.Version, sys.Update.Available
