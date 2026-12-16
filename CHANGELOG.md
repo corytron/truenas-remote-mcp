@@ -9,6 +9,8 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ## Unreleased
 
+- `get_overview` now appears in claude.ai. claude.ai was leaving it out because two of its counts were maps; `alerts.counts` and `apps.by_state` are now lists of `{level, count}` and `{state, count}`. After upgrading, reconnect the connector in claude.ai (#129).
+
 ## 1.0 beta 14 (2026-12-15)
 
 One call for "what is going on" (`get_overview`), log search across up to 100,000 lines with filters and paging, a smaller tool list, and clean errors instead of cut connections.

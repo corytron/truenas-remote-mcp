@@ -1,10 +1,19 @@
 {
   "alerts": {
-    "counts": {
-      "CRITICAL": 1,
-      "INFO": 1,
-      "WARNING": 1
-    },
+    "counts": [
+      {
+        "count": 1,
+        "level": "CRITICAL"
+      },
+      {
+        "count": 1,
+        "level": "WARNING"
+      },
+      {
+        "count": 1,
+        "level": "INFO"
+      }
+    ],
     "items": [
       {
         "first_seen": "2026-12-01T10:00:00Z",
@@ -43,7 +52,7 @@
     "count": 0
   },
   "apps": {
-    "by_state": {},
+    "by_state": [],
     "count": 0,
     "not_running": []
   },

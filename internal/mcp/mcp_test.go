@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -684,5 +685,41 @@ func TestServerIcons(t *testing.T) {
 	}
 	if serverIcons("http://mcp.example.net/mcp") != nil || serverIcons("") != nil {
 		t.Fatal("icons for a non-https resource")
+	}
+}
+
+// TestNoMapSchemas: claude.ai drops a tool whose input or output schema has a
+// map (an object with a schema for additionalProperties), so none may (#129).
+func TestNoMapSchemas(t *testing.T) {
+	r := newRig(t, &stubSource{st: live()}, newStore(t), nil)
+	res, err := r.session(t).ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var walk func(path string, v any)
+	walk = func(path string, v any) {
+		switch n := v.(type) {
+		case map[string]any:
+			if ap, ok := n["additionalProperties"]; ok {
+				if b, isBool := ap.(bool); !isBool || b {
+					t.Errorf("%s has a map (additionalProperties %v)", path, ap)
+				}
+			}
+			for k, c := range n {
+				walk(path+"/"+k, c)
+			}
+		case []any:
+			for i, c := range n {
+				walk(fmt.Sprintf("%s[%d]", path, i), c)
+			}
+		}
+	}
+	for _, tl := range res.Tools {
+		for name, s := range map[string]any{"input": tl.InputSchema, "output": tl.OutputSchema} {
+			b, _ := json.Marshal(s)
+			var v any
+			_ = json.Unmarshal(b, &v)
+			walk(tl.Name+"."+name, v)
+		}
 	}
 }
