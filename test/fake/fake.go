@@ -49,9 +49,19 @@ var methodRole = map[string]string{
 	"core.get_jobs":       "",
 
 	// Diagnosis reads (D36).
-	"vm.query":                   "VM_DEVICE_READ",
-	"vm.get_available_memory":    "VM_READ",
-	"core.download":              "VM_READ",
+	"vm.query":                "VM_DEVICE_READ",
+	"vm.get_available_memory": "VM_READ",
+	"core.download":           "VM_READ",
+
+	// VM management (D37).
+	"vm.start": "VM_DEVICE_WRITE", "vm.stop": "VM_DEVICE_WRITE", "vm.restart": "VM_DEVICE_WRITE", "vm.poweroff": "VM_DEVICE_WRITE",
+	"vm.suspend": "VM_DEVICE_WRITE", "vm.resume": "VM_DEVICE_WRITE", "vm.create": "VM_DEVICE_WRITE", "vm.update": "VM_DEVICE_WRITE",
+	"vm.clone": "VM_DEVICE_WRITE", "vm.delete": "VM_DEVICE_WRITE", "vm.device.create": "VM_DEVICE_WRITE", "vm.device.update": "VM_DEVICE_WRITE",
+	"vm.device.delete": "VM_DEVICE_WRITE", "vm.device.convert": "VM_DEVICE_WRITE",
+	"vm.device.nic_attach_choices": "VM_DEVICE_READ", "vm.device.bind_choices": "VM_DEVICE_READ", "vm.device.disk_choices": "VM_DEVICE_READ",
+	"vm.device.passthrough_device_choices": "VM_DEVICE_READ", "vm.device.usb_passthrough_choices": "VM_DEVICE_READ",
+	"vm.device.iommu_enabled": "VM_DEVICE_READ", "vm.cpu_model_choices": "VM_READ", "vm.resolution_choices": "VM_READ",
+	"pool.dataset.query":         "DATASET_READ",
 	"system.general.config":      "SYSTEM_GENERAL_READ",
 	"reporting.netdata_graphs":   "REPORTING_READ",
 	"reporting.netdata_get_data": "REPORTING_READ",
@@ -300,8 +310,12 @@ func (s *Server) SetRoles(roles ...string) {
 		if r == RoleAppsWrite {
 			s.roles[RoleAppsRead] = true
 		}
-		if r == "VM_DEVICE_READ" { // includes VM_READ
+		if r == "VM_DEVICE_READ" || r == "VM_DEVICE_WRITE" { // includes VM_READ
 			s.roles["VM_READ"] = true
+		}
+		if r == "VM_DEVICE_WRITE" {
+			s.roles["VM_DEVICE_READ"] = true
+			s.roles["DATASET_READ"] = true
 		}
 	}
 }
@@ -804,6 +818,9 @@ func (s *Server) dispatch(c *conn, method string, params []json.RawMessage) (any
 	}
 	if v, ok := healthReply(method, params); ok {
 		return v, nil
+	}
+	if v, e, ok := s.vmWriteReply(method, params); ok {
+		return v, e
 	}
 	if v, ok := s.vmReply(method, params); ok {
 		return v, nil

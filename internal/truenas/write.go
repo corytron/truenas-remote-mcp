@@ -25,6 +25,23 @@ var writeMethods = map[string]bool{
 	"app.start":       true,
 	"app.stop":        true,
 	"app.redeploy":    true,
+
+	// VM management (D37): control_vm and the manage tools, all covered by
+	// VM_DEVICE_WRITE. vm.stop, vm.restart and vm.device.convert are jobs.
+	"vm.start":          true,
+	"vm.stop":           true,
+	"vm.restart":        true,
+	"vm.poweroff":       true,
+	"vm.suspend":        true,
+	"vm.resume":         true,
+	"vm.create":         true,
+	"vm.update":         true,
+	"vm.clone":          true,
+	"vm.delete":         true,
+	"vm.device.create":  true,
+	"vm.device.update":  true,
+	"vm.device.delete":  true,
+	"vm.device.convert": true,
 }
 
 // controlMethods maps a control_app action to its job method.
@@ -165,7 +182,13 @@ func (c *Client) WaitJob(ctx context.Context, id int64, poll time.Duration) (Job
 // FindJob finds the newest job of method for app name started at or after
 // since (a start whose answer was lost), then waits for it like WaitJob.
 func (c *Client) FindJob(ctx context.Context, method, name string, since time.Time, poll time.Duration) (Job, error) {
-	arg, _ := json.Marshal(name)
+	return c.FindJobBy(ctx, method, name, since, poll)
+}
+
+// FindJobBy is FindJob for a job whose first argument is arg (an app name,
+// or a VM id).
+func (c *Client) FindJobBy(ctx context.Context, method string, arg0 any, since time.Time, poll time.Duration) (Job, error) {
+	arg, _ := json.Marshal(arg0)
 	return c.pollJob(ctx, poll, []any{[]any{"method", "=", method}}, Job{State: "RUNNING"}, func(j Job) bool {
 		// The method is checked here too: pushed and cached jobs are not
 		// filtered by the poll's method filter.

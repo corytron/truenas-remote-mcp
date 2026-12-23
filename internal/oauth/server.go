@@ -147,6 +147,8 @@ const (
 	ScopeAppsLogs    = "truenas:apps:logs"    // only when app logs are enabled (D32)
 	ScopeAppsControl = "truenas:apps:control" // only when app control is enabled (D32)
 	ScopeSystemLogs  = "truenas:system:logs"  // only when system logs are enabled (D36)
+	ScopeVMsControl  = "truenas:vms:control"  // only when VM control is enabled (D37)
+	ScopeVMsManage   = "truenas:vms:manage"   // only when VM management is enabled (D37)
 	ScopeOffline     = "offline_access"
 )
 
@@ -189,6 +191,8 @@ var optionalScopes = []optionalScope{
 	{ScopeAppsLogs, "allow_app_logs", "i-eye", "Lets Claude read recent log lines of your apps. Secret-looking values are hidden, but log text still leaves the NAS. You can revoke this any time on Connected apps."},
 	{ScopeAppsControl, "allow_app_control", "i-server", "Lets Claude start, stop and redeploy an app you ask for, which can interrupt it. It cannot touch this connector's own app. You can revoke this any time on Connected apps."},
 	{ScopeSystemLogs, "allow_system_logs", "i-eye", "Lets Claude read the NAS's kernel and system logs and the logs of your virtual machines. Secret-looking values are hidden, but log text still leaves the NAS. You can revoke this any time on Connected apps."},
+	{ScopeVMsControl, "allow_vm_control", "i-server", "Lets Claude start, stop, restart, suspend and power off the virtual machines you ask for, which interrupts what runs in them. You can revoke this any time on Connected apps."},
+	{ScopeVMsManage, "allow_vm_manage", "i-server", "Lets Claude create, change, clone and delete virtual machines and their disks and devices, and convert disk images, as you ask. Deleting a disk destroys its data and snapshots. You can revoke this any time on Connected apps."},
 }
 
 func isOptionalScope(sc string) bool {
@@ -202,6 +206,8 @@ var scopeText = map[string]string{
 	ScopeAppsLogs:    "Read app logs (log text leaves the NAS)",
 	ScopeAppsControl: "Start, stop and redeploy apps",
 	ScopeSystemLogs:  "Read system and VM logs (log text leaves the NAS)",
+	ScopeVMsControl:  "Start, stop and restart virtual machines",
+	ScopeVMsManage:   "Create, change and delete virtual machines and their disks",
 	ScopeOffline:     "Stay connected (refresh tokens)",
 }
 

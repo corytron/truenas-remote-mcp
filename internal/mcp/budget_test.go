@@ -8,13 +8,14 @@ import (
 
 // ToolListBudget is the trimmed size of descriptions plus input schemas with
 // every feature on, plus 10% (design §5, D35). Raise it only on purpose.
-const toolListBudget = 11490 // size 10,443 B (descriptions 6,478 + input schemas 3,965) + 10%; 8,209 B before list_vms, list_jobs, get_system_load and get_system_logs (D36)
+const toolListBudget = 22560 // size 20,501 B (descriptions 8,956 + input schemas 11,545) + 10%; 10,443 B before the seven VM tools of D37 (#135), whose typed settings structs are the bulk: two copies each of the VM and device settings (create and edit)
 
 func TestToolListBudget(t *testing.T) {
 	r, _ := updateRig(t, func(o *Options) {
 		o.Control, o.Logs, o.SystemLogs = o.Updater.(Controller), o.Updater.(LogReader), true
+		o.VMControl, o.VMManage = o.Updater.(VMWriter), o.Updater.(VMWriter)
 	})
-	r.good = r.auth.tokenScope(t, "all", resource, 3600e9, controlScopes)
+	r.good = r.auth.tokenScope(t, "all", resource, 3600e9, controlScopes+" truenas:vms:control truenas:vms:manage")
 	cs := r.session(t)
 	res, err := cs.ListTools(context.Background(), nil)
 	if err != nil {

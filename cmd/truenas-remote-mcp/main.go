@@ -209,6 +209,21 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	} else {
 		log.Info("system logs disabled (set " + config.EnvSystemLogs + "=true to enable get_system_logs)")
 	}
+	var vmControl, vmManage mcp.VMWriter
+	if cfg.VMControl { // D37
+		vmControl = tn
+		extraScopes = append(extraScopes, oauth.ScopeVMsControl)
+		log.Warn("VM control enabled: control_vm may start, stop, restart, suspend, resume and power off VMs (needs the VM_DEVICE_WRITE role)", "scope", oauth.ScopeVMsControl)
+	} else {
+		log.Info("VM control disabled (set " + config.EnvVMControl + "=true to enable control_vm)")
+	}
+	if cfg.VMManage { // D37
+		vmManage = tn
+		extraScopes = append(extraScopes, oauth.ScopeVMsManage)
+		log.Warn("VM management enabled: the VM tools may create, change, clone and delete VMs, their disks and devices (needs the VM_DEVICE_WRITE role)", "scope", oauth.ScopeVMsManage)
+	} else {
+		log.Info("VM management disabled (set " + config.EnvVMManage + "=true to enable edit_vm and the other VM tools)")
+	}
 	scopes := oauth.ScopesFor(cfg.AppUpdates, cfg.AppLogs, cfg.AppControl, extraScopes...)
 	var updater mcp.Updater
 	var logs mcp.LogReader
@@ -239,7 +254,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		return fmt.Errorf("oauth: %w", err)
 	}
 	mcpH, err := mcp.Handler(mcp.Options{Source: tn, Journal: store, Capacity: store, Verify: as.Verify,
-		Resource: cfg.Resource(), Version: version, Log: log, Updater: updater, Logs: logs, Control: control, SelfApp: cfg.SelfApp,
+		Resource: cfg.Resource(), Version: version, Log: log, Updater: updater, Logs: logs, Control: control, SelfApp: cfg.SelfApp, VMControl: vmControl, VMManage: vmManage,
 		SystemLogs: cfg.SystemLogs, HostLogDir: cfg.HostLogDir, TZ: cfg.TZ,
 		UpdateConcurrency: cfg.UpdateConcurrency, ControlConcurrency: cfg.ControlConcurrency})
 	if err != nil {
