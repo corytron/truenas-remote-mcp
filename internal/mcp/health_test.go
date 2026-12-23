@@ -31,6 +31,13 @@ type stubHealth struct {
 	certs   []truenas.Certificate
 	err     map[string]error
 	stats   []truenas.AppStat
+	vms     []truenas.VM
+	vmMem   int64
+	vmLog   []byte
+	vmCut   bool
+	tz      string
+	jobs    []truenas.JobInfo
+	report  truenas.Report
 }
 
 func (s *stubSource) Pools(context.Context) ([]truenas.Pool, error) {
@@ -66,6 +73,25 @@ func (s *stubSource) Certificates(context.Context) ([]truenas.Certificate, error
 
 func (s *stubSource) AppStats(context.Context) ([]truenas.AppStat, error) {
 	return s.health.stats, s.health.err["app.stats"]
+}
+
+func (s *stubSource) VMs(context.Context) ([]truenas.VM, error) {
+	return s.health.vms, s.health.err["vm.query"]
+}
+func (s *stubSource) AvailableVMMemory(context.Context) (int64, error) {
+	return s.health.vmMem, s.health.err["vm.get_available_memory"]
+}
+func (s *stubSource) VMLog(context.Context, int64) ([]byte, bool, error) {
+	return s.health.vmLog, s.health.vmCut, s.health.err["core.download"]
+}
+func (s *stubSource) Timezone(context.Context) (string, error) {
+	return s.health.tz, s.health.err["system.general.config"]
+}
+func (s *stubSource) Jobs(context.Context, int) ([]truenas.JobInfo, error) {
+	return s.health.jobs, s.health.err["core.get_jobs"]
+}
+func (s *stubSource) Report(context.Context, int) (truenas.Report, error) {
+	return s.health.report, s.health.err["reporting.netdata_get_data"]
 }
 
 func strp(s string) *string  { return &s }

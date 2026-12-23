@@ -169,36 +169,11 @@ func (l *logTool) getAppLogs(ctx context.Context, req *sdk.CallToolRequest, in G
 	if in.Container != "" && len(names) != 1 {
 		return nil, out, &toolError{codeBadLogInput, "container can be given only with exactly one app"}
 	}
-	lines := in.Lines
-	capped := lines > MaxLogLines
-	switch {
-	case lines == 0:
-		lines = DefaultLogLines
-	case lines < 1:
-		lines = 1
-	case lines > MaxLogLines:
-		lines = MaxLogLines
+	lf, ferr := checkLogFilters(in.Lines, in.Contains, in.Since, in.Level, in.Skip)
+	if ferr != nil {
+		return nil, out, ferr
 	}
-	if utf8.RuneCountInString(in.Contains) > MaxContains {
-		return nil, out, &toolError{codeBadLogInput, "contains takes at most 200 characters"}
-	}
-	var since time.Time
-	if in.Since != "" {
-		t, err := time.Parse(time.RFC3339, in.Since)
-		if err != nil {
-			return nil, out, &toolError{codeBadLogInput, "since must be an RFC 3339 time, like 2026-12-14T06:00:00Z"}
-		}
-		since = t
-	}
-	if in.Level != "" && in.Level != "error" && in.Level != "warning" {
-		return nil, out, &toolError{codeBadLogInput, "level must be error or warning"}
-	}
-	if in.Skip < 0 || in.Skip > MaxLogLines {
-		return nil, out, &toolError{codeBadLogInput, "skip must be between 0 and 100000"}
-	}
-	if in.Skip > 0 && in.Skip >= lines {
-		return nil, out, &toolError{codeBadLogInput, "skip must be smaller than lines: lines covers skip plus the page"}
-	}
+	lines, capped, since := lf.lines, lf.capped, lf.since
 	total := l.total
 	if lines > LongLogLines {
 		total *= 3
@@ -291,6 +266,48 @@ func (l *logTool) getAppLogs(ctx context.Context, req *sdk.CallToolRequest, in G
 	return nil, GetAppLogsOut{Count: len(results), Apps: results}, nil
 }
 
+// logFilter is the validated lines and since of a log read.
+type logFilter struct {
+	lines  int
+	capped bool
+	since  time.Time
+}
+
+// checkLogFilters validates the filters get_app_logs and get_system_logs
+// share (design §5): lines (default 100, at most 100000), contains, since,
+// level and skip.
+func checkLogFilters(lines int, contains, sinceText, level string, skip int) (logFilter, *toolError) {
+	f := logFilter{lines: lines, capped: lines > MaxLogLines}
+	switch {
+	case lines == 0:
+		f.lines = DefaultLogLines
+	case lines < 1:
+		f.lines = 1
+	case lines > MaxLogLines:
+		f.lines = MaxLogLines
+	}
+	if utf8.RuneCountInString(contains) > MaxContains {
+		return f, &toolError{codeBadLogInput, "contains takes at most 200 characters"}
+	}
+	if sinceText != "" {
+		t, err := time.Parse(time.RFC3339, sinceText)
+		if err != nil {
+			return f, &toolError{codeBadLogInput, "since must be an RFC 3339 time, like 2026-12-14T06:00:00Z"}
+		}
+		f.since = t
+	}
+	if level != "" && level != "error" && level != "warning" {
+		return f, &toolError{codeBadLogInput, "level must be error or warning"}
+	}
+	if skip < 0 || skip > MaxLogLines {
+		return f, &toolError{codeBadLogInput, "skip must be between 0 and 100000"}
+	}
+	if skip > 0 && skip >= f.lines {
+		return f, &toolError{codeBadLogInput, "skip must be smaller than lines: lines covers skip plus the page"}
+	}
+	return f, nil
+}
+
 // check validates one app and picks its container (design §5).
 func (l *logTool) check(apps []truenas.AppWithContainers, name, container string) (truenas.AppWithContainers, truenas.AppContainer, *logErr) {
 	var none truenas.AppWithContainers
@@ -342,7 +359,7 @@ var (
 type logAcc struct {
 	budget           int
 	contains         string
-	since            time.Time
+	since, until     time.Time
 	level            *regexp.Regexp
 	scanned, matched int
 	// delay holds the newest `skip` matches until a newer one pushes them on.
@@ -384,6 +401,9 @@ func (a *logAcc) add(e truenas.LogEvent) {
 		}
 	}
 	if !a.since.IsZero() && !t.IsZero() && t.Before(a.since) {
+		return
+	}
+	if !a.until.IsZero() && !t.IsZero() && t.After(a.until) {
 		return
 	}
 	if a.contains != "" && !strings.Contains(strings.ToLower(text), a.contains) {

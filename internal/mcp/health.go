@@ -34,6 +34,13 @@ var methodRole = map[string]string{
 	"certificate.query":       "CERTIFICATE_READ",
 	"app.query":               "APPS_READ",
 	"app.stats":               "APPS_READ",
+
+	"vm.query":                   "VM_DEVICE_READ",
+	"vm.get_available_memory":    "VM_READ",
+	"core.download":              "VM_READ",
+	"system.general.config":      "SYSTEM_GENERAL_READ",
+	"reporting.netdata_graphs":   "REPORTING_READ",
+	"reporting.netdata_get_data": "REPORTING_READ",
 }
 
 // healthErr maps a failed read to a tool error: missing_role when TrueNAS
@@ -667,6 +674,12 @@ func (t *tools) registerHealth(s *sdk.Server, ro func(string) *sdk.ToolAnnotatio
 	sdk.AddTool(s, &sdk.Tool{Name: "list_apps", Title: "List apps",
 		Description: "Every installed app with its state and update_available. " + untrustedShort,
 		Annotations: ro("List apps")}, t.listApps)
+	sdk.AddTool(s, &sdk.Tool{Name: "list_vms", Title: "List VMs",
+		Description: listVMsDescription, Annotations: ro("List VMs")}, t.listVMs)
+	sdk.AddTool(s, &sdk.Tool{Name: "list_jobs", Title: "List jobs",
+		Description: listJobsDescription, Annotations: ro("List jobs")}, t.listJobs)
+	sdk.AddTool(s, &sdk.Tool{Name: "get_system_load", Title: "Get system load",
+		Description: loadDescription, Annotations: ro("Get system load")}, t.getSystemLoad)
 	sdk.AddTool(s, &sdk.Tool{Name: "get_app_stats", Title: "Get app stats",
 		Description: "One sample (about 2 s) of each app's CPU, memory, network and disk I/O, or of one app with name (unknown_app if wrong). cpu_percent is a share of the whole NAS (100 = every thread busy). " + untrustedShort,
 		Annotations: ro("Get app stats")}, t.getAppStats)

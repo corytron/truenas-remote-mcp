@@ -96,5 +96,10 @@
     "reboot_required": true,
     "update_available": true,
     "version": "TrueNAS-25.10.8"
+  },
+  "vms": {
+    "by_state": [],
+    "count": 0,
+    "stopped_autostart": []
   }
 }

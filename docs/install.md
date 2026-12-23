@@ -105,6 +105,8 @@ First decide whether Claude may **update apps** (Part 8, `update_app`):
 
 Then decide whether Claude may also read **health** (pools, disks, snapshot tasks, system status). We recommend these seven read-only roles: `POOL_READ`, `DISK_READ`, `REPORTING_READ`, `SNAPSHOT_TASK_READ`, `SYSTEM_UPDATE_READ`, `SYSTEM_GENERAL_READ` and `CERTIFICATE_READ`. Each is optional: leave one out and only the tool that needs it (`get_pools`, `get_disks`, `get_snapshot_tasks` or `get_system_status`) answers "add the role to the service account's privilege". `list_apps` and `get_app_stats` need only `APPS_READ`.
 
+To let Claude look at **virtual machines** (`list_vms`, and the VM part of `get_overview` and of the change feed, so a VM that stops is reported within about a minute) add `VM_DEVICE_READ`; it also covers a VM's log. Without it those tools answer "add the VM_DEVICE_READ role" and nothing else breaks. `get_system_logs` for the kernel and system logs additionally reads the NAS timezone with `SYSTEM_GENERAL_READ` (or set `TZ` for the server), and `get_system_load` uses `REPORTING_READ`. `list_jobs` needs no role (TrueNAS shows the key only its own jobs).
+
 > **Important:** `APPS_WRITE` also allows creating apps, which amounts to full control of the NAS, held by a key in an internet-facing container (see "What Claude can and cannot do" above, and D27). The server only calls the update methods, but choose it only if you accept that risk. You can switch later: edit the privilege's roles and the YAML flag.
 
 ### Step 1: create the user
@@ -245,6 +247,8 @@ services:
     # CHANGE ME: version tag and digest from the release notes
     image: ghcr.io/corytron/truenas-remote-mcp:v1.0-beta.2   # CHANGE ME: the newest tag from the Releases page
     user: "568:568"
+    # Only for get_system_logs sources kernel and system (Part 8): the group that owns the NAS's log files.
+    # group_add: ["4"]
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
@@ -280,12 +284,16 @@ services:
       TRUENAS_MCP_ENABLE_APP_CONTROL: "false"
       # The name of this server's own app; control_app and get_app_logs always refuse it
       TRUENAS_MCP_SELF_APP: ""
+      # "true" lets Claude read the NAS's kernel and system logs and a VM's log (VM_DEVICE_READ for VMs); leave "false" otherwise
+      TRUENAS_MCP_ENABLE_SYSTEM_LOGS: "false"
       # How many apps update at once, and how many start, stop or redeploy at once (1 to 16)
       TRUENAS_MCP_UPDATE_CONCURRENCY: "3"
       TRUENAS_MCP_CONTROL_CONCURRENCY: "8"
     volumes:
       # CHANGE ME: the dataset path from Part 2
       - /mnt/tank/apps/truenas-remote-mcp:/data
+      # Only for get_system_logs sources kernel and system: the NAS's logs, read only (with group_add above)
+      # - /var/log:/host/log:ro
     networks: [mcp]
 networks:
   mcp:
@@ -303,6 +311,8 @@ networks:
 | `TRUENAS_MCP_ENABLE_APP_UPDATES` | `false` | `true` turns on `update_app` (Part 8). Needs `APPS_WRITE` on the privilege (Part 1). The log says at start whether app updates are enabled. |
 | `TRUENAS_MCP_ENABLE_APP_LOGS` | `false` | `true` turns on `get_app_logs` (Part 8). Needs only `APPS_READ`; no new role. Log text leaves the NAS, with secret-looking values hidden. The log says at start whether app logs are enabled. |
 | `TRUENAS_MCP_ENABLE_APP_CONTROL` | `false` | `true` turns on `control_app` (Part 8). Needs `APPS_WRITE` (the role app updates use); no new role. The log says at start whether app control is enabled. |
+| `TRUENAS_MCP_ENABLE_SYSTEM_LOGS` | `false` | `true` turns on `get_system_logs` (Part 8) and its own consent checkbox. A VM's log needs `VM_DEVICE_READ` (Part 1). The kernel and system logs also need the `/var/log` mount and `group_add: ["4"]` shown in the YAML (uncomment both): group 4 (`adm`) owns those files, and the directory is mounted, not the files, because rotation replaces them. The mount lets the process read every file there, `auth.log` included; the server opens only `kern.log` and `syslog` (and their `.1` rotation), by name, never through a symlink. Without the mount the server starts and says so once in its log; the VM log still works. Log text leaves the NAS, with secret-looking values hidden. |
+| `TRUENAS_MCP_HOST_LOG_DIR` | `/host/log` | Where the NAS's `/var/log` is mounted inside the container. Add it under `environment:` only if you mount it somewhere else. |
 | `TRUENAS_MCP_SELF_APP` | empty | The name of this server's own app. `get_app_logs` and `control_app` always refuse an app running this server's image. **Set this when you enable app control:** a stopped app has no container, so without it the server cannot recognise its own stopped app. Set it also if you run a copy under another image. |
 | `TRUENAS_MCP_UPDATE_CONCURRENCY` | `3` | How many apps `update_app` updates at the same time, 1 to 16. Docker downloads three layers at a time across all pulls, so a higher number mostly makes updates wait on each other. Apps beyond the limit queue for a free slot. A value outside 1 to 16 stops the server at start. |
 | `TRUENAS_MCP_CONTROL_CONCURRENCY` | `8` | How many apps `control_app` starts, stops or redeploys at the same time, 1 to 16. Apps beyond the limit queue. A value outside 1 to 16 stops the server at start. |
@@ -641,7 +651,11 @@ You should now see Claude call `list_alerts` or `list_app_updates` (Claude asks 
 | `get_overview` | The place to start for a general question ("what is going on?"): alerts, app updates, app states, system and certificates, pools, snapshot tasks and the last day's changes in one call. A part that cannot be read (for example a missing role) is named in `errors` and the rest is still answered. |
 | `get_app_logs` | Only with app logs on (`TRUENAS_MCP_ENABLE_APP_LOGS=true`). Reads the newest lines (`lines`: default 100, up to 100,000, per app) of one or more apps (`names`, 1 to 10, read at the same time; `name` for one) that are running, deploying or crashed, for "why is this app failing?". Each app is checked on its own, and a failing app gets its own `error` while the others are still read. Pass `container` (a service name) with exactly one app that has several; the error `choose_container` lists them. It waits up to 10 s (half a second of silence ends it early) and never streams. Escapes and control characters are removed, lines are cut at 2,000 characters, values after `password`, `token`, `api_key`, `authorization` and similar, and bearer tokens, show as `[redacted]`, and the answer is capped at 64 KiB, split evenly between the apps (`truncated: true` and `next_skip` when older lines were dropped). To find lines in a long log use `contains`, `since` (RFC 3339) and `level` (`error` or `warning`); to read further back pass `skip` (the `next_skip` of the last answer). Each app reports `scanned` and `matched` counts. The server's own app is refused (`own_app`). Needs the app-logs box on the consent page (`insufficient_scope` otherwise): disconnect and reconnect the connector once after enabling it, and tick the box. |
 | `control_app` | Only with app control on (`TRUENAS_MCP_ENABLE_APP_CONTROL=true`). Starts, stops or redeploys one or more apps (`names`, 1 to 25; `name` with one app also works; `action`: `start`, `stop` or `redeploy`, the same for all). Without `confirm` it returns one preview for the set (each app's current state); with `confirm: true` it runs the jobs in parallel (`TRUENAS_MCP_CONTROL_CONCURRENCY` at once, the rest `QUEUED`) and waits up to 10 minutes for each (it answers `state: RUNNING` after about 80 s for any job still going). It returns `{confirmed, count, results[]}`, one result per app in the order asked; an app that is refused gets its own `error` and the others still run. Apps that depend on each other (a downloader and its VPN) may briefly fail health checks when acted on together. `start` needs the app `STOPPED` or `CRASHED`; `stop` needs `RUNNING`, `DEPLOYING` or `CRASHED`; `redeploy` works in any state but `STOPPING`; otherwise the error is `wrong_state`, naming the current state. The server's own app is refused (`own_app`), and an app that already has an update or control job is `busy`, whichever tool started it. Needs the app-control box on the consent page (`insufficient_scope` otherwise): disconnect and reconnect the connector once after enabling it, and tick the box. Claude is told to act only on an app you named in the conversation. |
-| `get_changes` | What changed since the last call: new, cleared or re-levelled alerts, new or resolved updates, and the NAS becoming unreachable or reachable again. Called without a cursor it returns the current state as a starting point plus a cursor. |
+| `list_vms` | Every virtual machine with its state (`RUNNING`, `STOPPED`, `SUSPENDED`, `ERROR`), `autostart`, CPU, memory and devices (disks, NICs, display, passthrough). Needs `VM_DEVICE_READ`. Display passwords, disk serials and the text of extra QEMU arguments (`custom_qemu_args` says whether any are set) are never shown. `autostart` applies only when the NAS boots, so a VM that crashed stays off until someone starts it. |
+| `get_system_logs` | Only with system logs on (`TRUENAS_MCP_ENABLE_SYSTEM_LOGS=true`). The newest lines of `source` `kernel` (`kern.log`, then its rotation `kern.log.1`), `system` (`syslog`, then `syslog.1`) or `vm` (the QEMU log of the VM named in `vm`, exact name, else `unknown_vm`), for "why did it stop?". Times are returned as RFC 3339 UTC; the NAS timezone comes from `TZ` or from TrueNAS (`SYSTEM_GENERAL_READ`), and a line with no year gets the year that puts it in the past. Filters, paging, caps and redaction are those of `get_app_logs` (`lines`, `contains`, `since`, `level`, `skip`, 64 KiB), plus `until`. A VM's QEMU command line is left out unless `contains` asks for it. The read goes backwards from the end of the file and stops at `since`, at `lines` lines or after 64 MiB (`incomplete` with `stop: size`). The VM log is fetched through TrueNAS (a one-time download link on the NAS, over the pinned certificate; the link is never logged), keeping the last 8 MiB. Kernel and system without the mount answer `not_configured`. Needs the system-logs box on the consent page (`insufficient_scope` otherwise): disconnect and reconnect once after enabling it. |
+| `list_jobs` | The newest TrueNAS jobs (`limit` up to 100, `method_prefix`, `state`): method, target (the first argument when it is a name or number, nothing else), state, percent, progress text, times, error. TrueNAS shows the key only its own jobs, so a job missing here may have been started by someone else. |
+| `get_system_load` | Mean and peak CPU, memory, load, and throughput per network interface and per disk over the last `minutes` (1 to 1,440, default 10), busiest first, at most 20 of each. Disks are named by device (`sda`), never by serial. Needs `REPORTING_READ`. |
+| `get_changes` | What changed since the last call: new, cleared or re-levelled alerts, new or resolved updates, VM state changes (with `VM_DEVICE_READ`), and the NAS becoming unreachable or reachable again. Called without a cursor it returns the current state as a starting point plus a cursor. |
 
 Alert levels are explained to Claude with a rank (§5):
 

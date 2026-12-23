@@ -40,6 +40,8 @@ func (s *hungSource) Certificates(context.Context) ([]truenas.Certificate, error
 	return nil, nil
 }
 
+func (s *hungSource) VMs(context.Context) ([]truenas.VM, error) { return nil, nil }
+
 // A hung read must not delay the others (D33, #73), and each read keeps its
 // own flag: the hung one fails alone.
 func TestReadHealthHungReadDoesNotDelayOthers(t *testing.T) {

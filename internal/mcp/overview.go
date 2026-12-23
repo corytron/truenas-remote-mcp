@@ -107,11 +107,12 @@ type GetOverviewOut struct {
 	System        OverviewSystem  `json:"system"`
 	Pools         []OverviewPool  `json:"pools"`
 	SnapshotTasks OverviewTasks   `json:"snapshot_tasks"`
+	VMs           OverviewVMs     `json:"vms"`
 	Changes       OverviewChanges `json:"changes"`
 	Errors        []OverviewError `json:"errors" jsonschema:"parts that could not be read, with a code; empty when all were read"`
 }
 
-const overviewDescription = "Start here for a general question (\"what is going on\", \"anything wrong\"): alerts, app updates, app states, system and certificates, pools, snapshot tasks and recent changes in one call. " +
+const overviewDescription = "Start here for a general question (\"what is going on\", \"anything wrong\"): alerts, app updates, app states, VMs, system and certificates, pools, snapshot tasks and recent changes in one call. " +
 	"Parts that failed are listed in errors; use the detailed tools for more. " + untrustedShort
 
 func partCode(err error) string {
@@ -131,6 +132,7 @@ func (t *tools) getOverview(ctx context.Context, req *sdk.CallToolRequest, _ str
 	out.System = OverviewSystem{RebootReasons: []RebootReason{}, CertificatesExpiring: []Certificate{}}
 	out.SnapshotTasks.Failed = []SnapshotTask{}
 	out.Changes.Latest = []Change{}
+	out.VMs = OverviewVMs{ByState: []StateCount{}, StoppedAutostart: []string{}}
 
 	var (
 		al   ListAlertsOut
@@ -139,13 +141,13 @@ func (t *tools) getOverview(ctx context.Context, req *sdk.CallToolRequest, _ str
 		sys  GetSystemStatusOut
 		pl   GetPoolsOut
 		tk   GetSnapshotTasksOut
-		errs [7]error
+		errs [8]error
 		jn   struct {
 			n      int
 			latest []Change
 		}
 	)
-	parts := [...]string{"alerts", "app_updates", "apps", "system", "pools", "snapshot_tasks", "changes"}
+	parts := [...]string{"alerts", "app_updates", "apps", "system", "pools", "snapshot_tasks", "changes", "vms"}
 	forEachLimit(len(parts), 0, func(i int) {
 		switch i {
 		case 0:
@@ -160,6 +162,17 @@ func (t *tools) getOverview(ctx context.Context, req *sdk.CallToolRequest, _ str
 			_, pl, errs[4] = t.getPools(ctx, req, struct{}{})
 		case 5:
 			_, tk, errs[5] = t.getSnapshotTasks(ctx, req, struct{}{})
+		case 7:
+			var vms []truenas.VM
+			if _, _, st := t.src.Snapshot(); !st.Live() {
+				return
+			}
+			var err error
+			if vms, err = t.src.VMs(ctx); err != nil {
+				errs[7] = t.healthErr("get_overview", err)
+				return
+			}
+			out.VMs = overviewVMs(vms)
 		case 6:
 			n, es, err := t.j.Recent(t.now().Add(-overviewChangeSpan), OverviewLatest)
 			if err != nil {

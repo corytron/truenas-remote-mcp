@@ -2,6 +2,7 @@ package changes
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -21,6 +22,7 @@ type Source interface {
 	UpdateStatus(ctx context.Context) (truenas.UpdateStatus, error)
 	RebootInfo(ctx context.Context) (truenas.RebootInfo, error)
 	Certificates(ctx context.Context) ([]truenas.Certificate, error)
+	VMs(ctx context.Context) ([]truenas.VM, error)
 }
 
 // HealthInterval is how often health facts are polled (design §6, D31).
@@ -51,6 +53,7 @@ type Tracker struct {
 	Grace      time.Duration
 	started    time.Time
 	lastHealth time.Time
+	vmDenied   bool // vm.query was refused: logged once, not polled again until it works
 }
 
 // BuildInput maps a client snapshot (and app list, if the query worked) to
@@ -93,7 +96,20 @@ const (
 	FactSystem       = "system"
 	FactCertificate  = "certificate"
 	FactApp          = "app"
+	FactVM           = "vm"
 )
+
+// AddVMFacts adds the state fact of each VM (design §6, D36) and names the
+// source. Call it only when vm.query worked; otherwise the stored facts stay.
+func (in *Input) AddVMFacts(vms []truenas.VM) {
+	if !in.Live {
+		return
+	}
+	in.FactSources = append(in.FactSources, FactVM)
+	for _, v := range vms {
+		in.Facts = append(in.Facts, Fact{Type: FactVM, Subject: v.Name, Fact: "state", Value: v.Status.State})
+	}
+}
 
 // addFacts derives the coarse health facts (design §6 table). The capacity
 // and certificate bands use at, the injected clock.
@@ -276,7 +292,35 @@ func (t *Tracker) Poll(ctx context.Context) ([]Entry, error) {
 			}
 		}
 	}
-	return t.Store.Apply(BuildInput(now(), down, alerts, st, apps, appsOK, h))
+	in := BuildInput(now(), down, alerts, st, apps, appsOK, h)
+	if st.Live() {
+		if vms, ok := t.readVMs(ctx); ok {
+			in.AddVMFacts(vms)
+		}
+	}
+	return t.Store.Apply(in)
+}
+
+// readVMs reads the VMs for their state facts. A key without the VM role is
+// an unpolled source: one log line, then quiet; any other failure is logged
+// each time like app.query and leaves the stored facts as they are.
+func (t *Tracker) readVMs(ctx context.Context) ([]truenas.VM, bool) {
+	vms, err := t.Source.VMs(ctx)
+	if err == nil {
+		t.vmDenied = false
+		return vms, true
+	}
+	if errors.Is(err, truenas.ErrNotAuthorized) {
+		if !t.vmDenied && t.Log != nil {
+			t.Log.Warn("vm.query refused: add the VM_DEVICE_READ role to the service account to track VM state; VM health facts are off")
+		}
+		t.vmDenied = true
+		return nil, false
+	}
+	if t.Log != nil {
+		t.Log.Warn("vm.query failed; VM facts left as is", "err", err)
+	}
+	return nil, false
 }
 
 // Run polls every interval until ctx ends.

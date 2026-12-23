@@ -8,11 +8,11 @@ import (
 
 // ToolListBudget is the trimmed size of descriptions plus input schemas with
 // every feature on, plus 10% (design §5, D35). Raise it only on purpose.
-const toolListBudget = 9030 // trimmed size 8,209 B (descriptions 5,299 + input schemas 2,910) + 10%
+const toolListBudget = 11490 // size 10,443 B (descriptions 6,478 + input schemas 3,965) + 10%; 8,209 B before list_vms, list_jobs, get_system_load and get_system_logs (D36)
 
 func TestToolListBudget(t *testing.T) {
 	r, _ := updateRig(t, func(o *Options) {
-		o.Control, o.Logs = o.Updater.(Controller), o.Updater.(LogReader)
+		o.Control, o.Logs, o.SystemLogs = o.Updater.(Controller), o.Updater.(LogReader), true
 	})
 	r.good = r.auth.tokenScope(t, "all", resource, 3600e9, controlScopes)
 	cs := r.session(t)

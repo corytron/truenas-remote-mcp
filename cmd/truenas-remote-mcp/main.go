@@ -199,7 +199,17 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	for _, id := range cfg.ExtraClients {
 		clients = append(clients, oauth.AllowedClient{ID: id})
 	}
-	scopes := oauth.ScopesFor(cfg.AppUpdates, cfg.AppLogs, cfg.AppControl)
+	var extraScopes []string
+	if cfg.SystemLogs { // D36: get_system_logs and its scope exist only when enabled
+		extraScopes = append(extraScopes, oauth.ScopeSystemLogs)
+		log.Warn("system logs enabled: get_system_logs may read kernel, system and VM logs (redacted, capped)", "scope", oauth.ScopeSystemLogs, "dir", cfg.HostLogDir)
+		if st, err := os.Stat(cfg.HostLogDir); err != nil || !st.IsDir() {
+			log.Warn("host log directory not found: get_system_logs sources kernel and system will answer not_configured; mount /var/log read-only there and add group 4 (source vm still works)", "dir", cfg.HostLogDir)
+		}
+	} else {
+		log.Info("system logs disabled (set " + config.EnvSystemLogs + "=true to enable get_system_logs)")
+	}
+	scopes := oauth.ScopesFor(cfg.AppUpdates, cfg.AppLogs, cfg.AppControl, extraScopes...)
 	var updater mcp.Updater
 	var logs mcp.LogReader
 	if cfg.AppLogs { // D32: get_app_logs and its scope exist only when enabled
@@ -230,6 +240,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	}
 	mcpH, err := mcp.Handler(mcp.Options{Source: tn, Journal: store, Capacity: store, Verify: as.Verify,
 		Resource: cfg.Resource(), Version: version, Log: log, Updater: updater, Logs: logs, Control: control, SelfApp: cfg.SelfApp,
+		SystemLogs: cfg.SystemLogs, HostLogDir: cfg.HostLogDir, TZ: cfg.TZ,
 		UpdateConcurrency: cfg.UpdateConcurrency, ControlConcurrency: cfg.ControlConcurrency})
 	if err != nil {
 		return fmt.Errorf("mcp: %w", err)

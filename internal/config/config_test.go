@@ -322,3 +322,18 @@ func TestLoadConcurrency(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadSystemLogs(t *testing.T) {
+	m := base()
+	if c, err := Load(nil, env(m), files(secrets), stat600); err != nil || c.SystemLogs || c.HostLogDir != "/host/log" || c.TZ != "" {
+		t.Fatalf("default: %+v %v", c, err)
+	}
+	m[EnvSystemLogs], m[EnvHostLogDir], m["TZ"] = "true", "/mnt/log/", "America/New_York"
+	if c, err := Load(nil, env(m), files(secrets), stat600); err != nil || !c.SystemLogs || c.HostLogDir != "/mnt/log" || c.TZ != "America/New_York" {
+		t.Fatalf("on: %+v %v", c, err)
+	}
+	m[EnvSystemLogs] = "yes"
+	if _, err := Load(nil, env(m), files(secrets), stat600); err == nil {
+		t.Fatal("bad value accepted")
+	}
+}

@@ -41,6 +41,8 @@ const (
 	EnvAppUpdates     = "TRUENAS_MCP_ENABLE_APP_UPDATES"   // "true" turns on update_app (design §5, D27); default off
 	EnvAppControl     = "TRUENAS_MCP_ENABLE_APP_CONTROL"   // "true" turns on control_app (design §5, D32); default off
 	EnvAppLogs        = "TRUENAS_MCP_ENABLE_APP_LOGS"      // "true" turns on get_app_logs (design §5, D32); default off
+	EnvSystemLogs     = "TRUENAS_MCP_ENABLE_SYSTEM_LOGS"   // "true" turns on get_system_logs (design §5, D36); default off
+	EnvHostLogDir     = "TRUENAS_MCP_HOST_LOG_DIR"         // read-only mount of the NAS's /var/log; default /host/log (D36)
 	EnvUpdateConc     = "TRUENAS_MCP_UPDATE_CONCURRENCY"   // 1-16, default 3: apps updated at once (design §7, D33)
 	EnvControlConc    = "TRUENAS_MCP_CONTROL_CONCURRENCY"  // 1-16, default 8: apps started, stopped or redeployed at once (D33)
 	EnvSelfApp        = "TRUENAS_MCP_SELF_APP"             // optional: this server's own app name; get_app_logs refuses it (D32)
@@ -67,6 +69,12 @@ type Config struct {
 	AppUpdates bool
 	// AppLogs turns on get_app_logs and the truenas:apps:logs scope (D32).
 	AppLogs bool
+	// SystemLogs turns on get_system_logs and the truenas:system:logs scope
+	// (D36). HostLogDir is where /var/log is mounted; TZ (the standard
+	// variable) is the NAS timezone, else the server asks TrueNAS.
+	SystemLogs bool
+	HostLogDir string
+	TZ         string
 	// AppControl turns on control_app and the truenas:apps:control scope (D32).
 	AppControl bool
 	// UpdateConcurrency and ControlConcurrency cap the apps updated, and the
@@ -148,6 +156,15 @@ func Load(args []string, getenv func(string) string, readFile func(string) ([]by
 	default:
 		return c, fmt.Errorf("config: %s must be true or false, got %q", EnvAppControl, v)
 	}
+	switch v := strings.ToLower(strings.TrimSpace(getenv(EnvSystemLogs))); v {
+	case "", "false":
+	case "true":
+		c.SystemLogs = true
+	default:
+		return c, fmt.Errorf("config: %s must be true or false, got %q", EnvSystemLogs, v)
+	}
+	c.HostLogDir = strings.TrimRight(orDefault(strings.TrimSpace(getenv(EnvHostLogDir)), "/host/log"), "/")
+	c.TZ = strings.TrimSpace(getenv("TZ"))
 	c.SelfApp = strings.TrimSpace(getenv(EnvSelfApp))
 	var cerr error
 	if c.UpdateConcurrency, cerr = concurrency(getenv, EnvUpdateConc, 3); cerr != nil {
