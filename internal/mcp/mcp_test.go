@@ -133,8 +133,12 @@ func newRig(t *testing.T, src Source, j Journal, mod func(*Options)) *rig {
 		mod(&o)
 	}
 	var scopes []string
-	if o.Updater != nil || o.Logs != nil {
-		scopes = oauth.ScopesFor(o.Updater != nil, o.Logs != nil, o.Control != nil)
+	if o.Updater != nil || o.Logs != nil || o.SystemLogs {
+		var extra []string
+		if o.SystemLogs {
+			extra = append(extra, oauth.ScopeSystemLogs)
+		}
+		scopes = oauth.ScopesFor(o.Updater != nil, o.Logs != nil, o.Control != nil, extra...)
 	}
 	a := newAuthScopes(t, scopes)
 	if o.Verify == nil {
@@ -355,7 +359,7 @@ func TestToolList(t *testing.T) {
 			t.Errorf("%s has no output schema", tl.Name)
 		}
 	}
-	if strings.Join(names, ",") != "get_app_stats,get_changes,get_disks,get_overview,get_pools,get_snapshot_tasks,get_system_status,list_alerts,list_app_updates,list_apps" {
+	if strings.Join(names, ",") != "get_app_stats,get_changes,get_disks,get_overview,get_pools,get_snapshot_tasks,get_system_load,get_system_status,list_alerts,list_app_updates,list_apps,list_jobs,list_vms" {
 		t.Fatalf("tools = %v", names)
 	}
 	for _, tl := range res.Tools {
@@ -691,7 +695,10 @@ func TestServerIcons(t *testing.T) {
 // TestNoMapSchemas: claude.ai drops a tool whose input or output schema has a
 // map (an object with a schema for additionalProperties), so none may (#129).
 func TestNoMapSchemas(t *testing.T) {
-	r := newRig(t, &stubSource{st: live()}, newStore(t), nil)
+	// Every optional tool is on, so none can hide a map (#129, D36).
+	r, _ := updateRig(t, func(o *Options) {
+		o.Control, o.Logs, o.SystemLogs = o.Updater.(Controller), o.Updater.(LogReader), true
+	})
 	res, err := r.session(t).ListTools(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)

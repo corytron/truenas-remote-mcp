@@ -9,6 +9,11 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ## Unreleased
 
+### Added
+- Virtual machines: `list_vms` shows each VM with its state, autostart, resources and devices (display passwords, disk serials and extra QEMU argument text are never shown), `get_overview` gains a `vms` part (VMs per state, and VMs set to autostart that are not running), and the change feed reports a VM changing state within about a minute. Needs the `VM_DEVICE_READ` role; a key without it is told which role to add and nothing else is affected (#134).
+- `get_system_logs` reads the kernel log, the system log or one VM's QEMU log, with the same filters and paging as `get_app_logs` plus `until`, so Claude can tell a crash (`reason=crashed`, a kernel segfault at the same moment) from a clean shutdown. It is off unless you set `TRUENAS_MCP_ENABLE_SYSTEM_LOGS=true`, has its own consent checkbox (`truenas:system:logs`: disconnect and reconnect once after enabling it), and for the kernel and system logs needs `/var/log` mounted read-only at `/host/log` plus `group_add: ["4"]` (see the install guide; both are commented out in the compose examples). The VM log needs no mount (#134).
+- `list_jobs` lists the newest TrueNAS jobs for this key (for example to see that an app update is at "Created snapshot for upgrade" while the image downloads), and `get_system_load` gives mean and peak CPU, memory, load and per-interface and per-disk throughput (needs `REPORTING_READ`) (#134).
+
 ## 1.0 beta 15 (2026-12-15)
 
 `get_overview` now shows up in claude.ai.

@@ -146,6 +146,7 @@ const (
 	ScopeAppsUpdate  = "truenas:apps:update"  // only when app updates are enabled (D27)
 	ScopeAppsLogs    = "truenas:apps:logs"    // only when app logs are enabled (D32)
 	ScopeAppsControl = "truenas:apps:control" // only when app control is enabled (D32)
+	ScopeSystemLogs  = "truenas:system:logs"  // only when system logs are enabled (D36)
 	ScopeOffline     = "offline_access"
 )
 
@@ -156,7 +157,8 @@ var DefaultScopes = []string{ScopeRead, ScopeOffline}
 var AppUpdateScopes = []string{ScopeRead, ScopeAppsUpdate, ScopeOffline}
 
 // ScopesFor returns the scopes to advertise for the enabled optional features.
-func ScopesFor(appUpdates, appLogs, appControl bool) []string {
+// extra lists further optional scopes that are on (D36, D37), in order.
+func ScopesFor(appUpdates, appLogs, appControl bool, extra ...string) []string {
 	out := []string{ScopeRead}
 	if appUpdates {
 		out = append(out, ScopeAppsUpdate)
@@ -167,6 +169,7 @@ func ScopesFor(appUpdates, appLogs, appControl bool) []string {
 	if appControl {
 		out = append(out, ScopeAppsControl)
 	}
+	out = append(out, extra...)
 	return append(out, ScopeOffline)
 }
 
@@ -185,6 +188,7 @@ var optionalScopes = []optionalScope{
 	{ScopeAppsUpdate, "allow_app_updates", "i-refresh", "Lets Claude install app updates you ask for. You can revoke this any time on Connected apps."},
 	{ScopeAppsLogs, "allow_app_logs", "i-eye", "Lets Claude read recent log lines of your apps. Secret-looking values are hidden, but log text still leaves the NAS. You can revoke this any time on Connected apps."},
 	{ScopeAppsControl, "allow_app_control", "i-server", "Lets Claude start, stop and redeploy an app you ask for, which can interrupt it. It cannot touch this connector's own app. You can revoke this any time on Connected apps."},
+	{ScopeSystemLogs, "allow_system_logs", "i-eye", "Lets Claude read the NAS's kernel and system logs and the logs of your virtual machines. Secret-looking values are hidden, but log text still leaves the NAS. You can revoke this any time on Connected apps."},
 }
 
 func isOptionalScope(sc string) bool {
@@ -197,6 +201,7 @@ var scopeText = map[string]string{
 	ScopeAppsUpdate:  "Update installed apps (this can restart apps)",
 	ScopeAppsLogs:    "Read app logs (log text leaves the NAS)",
 	ScopeAppsControl: "Start, stop and redeploy apps",
+	ScopeSystemLogs:  "Read system and VM logs (log text leaves the NAS)",
 	ScopeOffline:     "Stay connected (refresh tokens)",
 }
 

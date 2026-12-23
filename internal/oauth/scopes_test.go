@@ -306,3 +306,32 @@ func TestAppControlScope(t *testing.T) {
 		t.Fatalf("all: %v", got)
 	}
 }
+
+// System logs scope (design §3.3, D36): same rules as the other optional scopes.
+func TestSystemLogsScope(t *testing.T) {
+	const box = `<input type="checkbox" name="allow_system_logs" value="1">`
+	claude := map[string]string{"scope": ScopeRead + " " + ScopeOffline}
+	off := newEnv(t, NewMemStore())
+	off.login()
+	if r := off.get("/authorize?" + off.authParams(map[string]string{"scope": ScopeRead + " " + ScopeSystemLogs}).Encode()); !strings.Contains(r.Header.Get("Location"), "error=invalid_scope") {
+		t.Fatalf("scope accepted while off: %d", r.StatusCode)
+	}
+	if _, page := off.consent(off.authParams(claude)); strings.Contains(page, "allow_system_logs") {
+		t.Fatal("checkbox shown while off")
+	}
+	e := newEnvScopes(t, NewMemStore(), ScopesFor(false, false, false, ScopeSystemLogs))
+	e.login()
+	f, page := e.consent(e.authParams(claude))
+	if !strings.Contains(page, box) || strings.Contains(page, "checked") || !strings.Contains(page, "Read system and VM logs (log text leaves the NAS)") {
+		t.Fatalf("consent page: %s", page)
+	}
+	if code, tok := e.exchange(e.approve(f, "approve").Query().Get("code"), nil); code != 200 || strings.Contains(tok["scope"].(string), ScopeSystemLogs) {
+		t.Fatalf("unticked: %d %v", code, tok)
+	}
+	f, _ = e.consent(e.authParams(claude))
+	f.Set("allow_system_logs", "1")
+	code, tok := e.exchange(e.approve(f, "approve").Query().Get("code"), nil)
+	if code != 200 || !slices.Contains(strings.Fields(tok["scope"].(string)), ScopeSystemLogs) {
+		t.Fatalf("ticked: %d %v", code, tok)
+	}
+}

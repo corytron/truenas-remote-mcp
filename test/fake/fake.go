@@ -20,6 +20,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -46,6 +47,14 @@ var methodRole = map[string]string{
 	"app.stop":            RoleAppsWrite,
 	"app.redeploy":        RoleAppsWrite,
 	"core.get_jobs":       "",
+
+	// Diagnosis reads (D36).
+	"vm.query":                   "VM_DEVICE_READ",
+	"vm.get_available_memory":    "VM_READ",
+	"core.download":              "VM_READ",
+	"system.general.config":      "SYSTEM_GENERAL_READ",
+	"reporting.netdata_graphs":   "REPORTING_READ",
+	"reporting.netdata_get_data": "REPORTING_READ",
 
 	// Health reads (D30).
 	"pool.query":              "POOL_READ",
@@ -159,6 +168,8 @@ type Server struct {
 	maxInFlight int
 	writes      []Call
 
+	vmx vmState // vm.go
+
 	logs     map[string][]string // container id -> lines (logs.go)
 	logSubs  map[string]*logSub
 	logTails []int
@@ -214,6 +225,7 @@ func (s *Server) APIKey() string   { return s.opts.APIKey }
 func (s *Server) start(addr string) {
 	h := http.NewServeMux()
 	h.HandleFunc("/api/current", s.handle)
+	h.HandleFunc("/_download/", s.download)
 	l, err := net.Listen("tcp", addr)
 	if err != nil {
 		panic(err)
@@ -287,6 +299,9 @@ func (s *Server) SetRoles(roles ...string) {
 		s.roles[r] = true
 		if r == RoleAppsWrite {
 			s.roles[RoleAppsRead] = true
+		}
+		if r == "VM_DEVICE_READ" { // includes VM_READ
+			s.roles["VM_READ"] = true
 		}
 	}
 }
@@ -790,6 +805,9 @@ func (s *Server) dispatch(c *conn, method string, params []json.RawMessage) (any
 	if v, ok := healthReply(method, params); ok {
 		return v, nil
 	}
+	if v, ok := s.vmReply(method, params); ok {
+		return v, nil
+	}
 	switch method {
 	case "alert.list":
 		out := make([]map[string]any, 0, len(s.order))
@@ -828,6 +846,14 @@ func (s *Server) dispatch(c *conn, method string, params []json.RawMessage) (any
 			_ = json.Unmarshal(params[0], &filters)
 		}
 		out := []map[string]any{}
+		limit := 0
+		if len(params) > 1 { // [filters, {order_by: ["-id"], limit}]
+			var o struct {
+				Limit int `json:"limit"`
+			}
+			_ = json.Unmarshal(params[1], &o)
+			limit = o.Limit
+		}
 		for id, j := range s.jobs {
 			if len(filters) == 1 && len(filters[0]) == 3 && filters[0][0] == "id" {
 				if n, ok := filters[0][2].(float64); !ok || int64(n) != id {
@@ -849,6 +875,12 @@ func (s *Server) dispatch(c *conn, method string, params []json.RawMessage) (any
 				delete(c, "_error")
 			}
 			out = append(out, c)
+		}
+		if len(params) > 1 { // newest first, then the limit
+			sort.Slice(out, func(i, j int) bool { return out[i]["id"].(int64) > out[j]["id"].(int64) })
+			if limit > 0 && len(out) > limit {
+				out = out[:limit]
+			}
 		}
 		return out, nil
 	default: // app.query

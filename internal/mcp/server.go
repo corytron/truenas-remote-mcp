@@ -60,6 +60,12 @@ type Options struct {
 	// apps started, stopped or redeployed, at once (D33; defaults 3 and 8).
 	// Apps share per-app locks across both tools.
 	UpdateConcurrency, ControlConcurrency int
+	// SystemLogs turns on get_system_logs (D36); HostLogDir is the read-only
+	// mount of the NAS's /var/log and TZ the NAS timezone (else asked of
+	// TrueNAS).
+	SystemLogs bool
+	HostLogDir string
+	TZ         string
 	// Now is the clock for certificate days_left (default time.Now).
 	Now func() time.Time
 }
@@ -139,6 +145,9 @@ func NewServer(o Options) *sdk.Server {
 	if o.Logs != nil {
 		instr += "get_app_logs reads the newest log lines of one app. "
 	}
+	if o.SystemLogs {
+		instr += "get_system_logs reads the NAS's kernel and system logs and a VM's QEMU log. "
+	}
 	s := sdk.NewServer(&sdk.Implementation{Name: "truenas-remote-mcp", Title: "TrueNAS", Version: o.Version,
 		WebsiteURL: "https://github.com/corytron/truenas-remote-mcp", Icons: serverIcons(o.Resource)}, &sdk.ServerOptions{
 		Instructions: instr + untrustedNote,
@@ -207,6 +216,13 @@ func NewServer(o Options) *sdk.Server {
 			l.total = LogTotal
 		}
 		l.register(s)
+	}
+	if o.SystemLogs {
+		sl := &sysLogTool{src: o.Source, log: o.Log, dir: o.HostLogDir, tz: o.TZ, now: t.now}
+		if sl.dir == "" {
+			sl.dir = "/host/log"
+		}
+		sl.register(s)
 	}
 	return s
 }

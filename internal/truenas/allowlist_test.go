@@ -21,7 +21,8 @@ import (
 // readMethods are the only non-write methods the client sends (design §4).
 var readMethods = []string{"alert.list", "app.container_log_follow", "app.query", "app.upgrade_summary", "auth.login_ex", "core.get_jobs", "core.subscribe",
 	"certificate.query", "disk.query", "disk.temperatures", "pool.query", "pool.scrub.query", "pool.snapshottask.query",
-	"system.reboot.info", "system.version", "update.config", "update.status", "core.unsubscribe"}
+	"system.reboot.info", "system.version", "update.config", "update.status", "core.unsubscribe",
+	"vm.query", "vm.get_available_memory", "core.download", "system.general.config", "reporting.netdata_graphs", "reporting.netdata_get_data"}
 
 // TestWriteAllowlist pins the write path (D27): writeMethods is exactly
 // app.upgrade, app.pull_images and the control_app trio (app.start, app.stop,
@@ -62,7 +63,7 @@ func TestWriteAllowlist(t *testing.T) {
 					continue
 				}
 				switch fn {
-				case "call", "callOn":
+				case "call", "callOn", "query":
 					if !slices.Contains(readMethods, m) {
 						t.Errorf("%s: %s(%q) is not a known read method", fset.Position(lit.Pos()), fn, m)
 					}
@@ -160,6 +161,7 @@ func TestNeverSelectOrCall(t *testing.T) {
 		"serial": true, "identifier": true, "passwd": true, // disk.query
 		"privatekey": true, "certificate": true, "csr": true, // certificate.query
 		"app.config": true, "app.get_instance": true, "system.info": true, "boot.get_state": true, "mail.send": true,
+		"filesystem.file_tail_follow": true, "command_line_args": true,
 	}
 	fset := token.NewFileSet()
 	files, _ := filepath.Glob("*.go")

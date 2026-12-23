@@ -33,6 +33,13 @@ type Source interface {
 	Certificates(ctx context.Context) ([]truenas.Certificate, error)
 	// AppStats reads one app.stats event (D32).
 	AppStats(ctx context.Context) ([]truenas.AppStat, error)
+	// Diagnosis reads (D36).
+	VMs(ctx context.Context) ([]truenas.VM, error)
+	AvailableVMMemory(ctx context.Context) (int64, error)
+	VMLog(ctx context.Context, id int64) (data []byte, cut bool, err error)
+	Timezone(ctx context.Context) (string, error)
+	Jobs(ctx context.Context, limit int) ([]truenas.JobInfo, error)
+	Report(ctx context.Context, minutes int) (truenas.Report, error)
 }
 
 // Capacity is the daily capacity samples' read side (satisfied by

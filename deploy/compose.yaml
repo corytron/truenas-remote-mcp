@@ -8,6 +8,9 @@ services:
     # TrueNAS "apps" user, so the built-in Apps dataset preset has the right owner.
     # Plain docker can keep the image default 65532:65532; any uid works.
     user: "568:568"
+    # Only for get_system_logs sources kernel and system (D36): the group that owns the NAS's
+    # log files (adm). Uncomment with the /var/log mount below and ENABLE_SYSTEM_LOGS.
+    # group_add: ["4"]
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
@@ -40,11 +43,18 @@ services:
       # "true" turns on control_app: start, stop, redeploy (needs APPS_WRITE; D32). Off by default.
       TRUENAS_MCP_ENABLE_APP_CONTROL: ${TRUENAS_MCP_ENABLE_APP_CONTROL:-false}
       TRUENAS_MCP_SELF_APP: ${TRUENAS_MCP_SELF_APP:-}
+      # "true" turns on get_system_logs: the NAS's kernel and system logs and a VM's QEMU log
+      # (the VM log needs VM_DEVICE_READ; the others the /var/log mount below; D36). Off by default.
+      TRUENAS_MCP_ENABLE_SYSTEM_LOGS: ${TRUENAS_MCP_ENABLE_SYSTEM_LOGS:-false}
       # How many apps update at once, and how many start/stop/redeploy at once (1-16; D33).
       TRUENAS_MCP_UPDATE_CONCURRENCY: ${TRUENAS_MCP_UPDATE_CONCURRENCY:-3}
       TRUENAS_MCP_CONTROL_CONCURRENCY: ${TRUENAS_MCP_CONTROL_CONCURRENCY:-8}
     volumes:
       - ${TRUENAS_MCP_DATA_PATH}:/data
+      # For get_system_logs sources kernel and system (D36): the NAS's logs, read only. Mount the
+      # directory, not the files: rotation replaces them. This lets the process read every file
+      # there (auth.log too); the server opens only kern.log and syslog.
+      # - /var/log:/host/log:ro
     networks: [mcp]
 networks:
   mcp:
