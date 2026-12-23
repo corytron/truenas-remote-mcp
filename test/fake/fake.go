@@ -731,6 +731,11 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 			resp["result"] = result
 		}
 		b, _ := json.Marshal(resp)
+		if req.Method == "reporting.netdata_get_data" {
+			s.mu.Lock()
+			s.vmx.maxReply = max(s.vmx.maxReply, len(b))
+			s.mu.Unlock()
+		}
 		c.write(b)
 	}
 }

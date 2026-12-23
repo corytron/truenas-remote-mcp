@@ -250,7 +250,7 @@ func NewServer(o Options) *sdk.Server {
 		l.register(s)
 	}
 	if o.SystemLogs {
-		sl := &sysLogTool{src: o.Source, log: o.Log, dir: o.HostLogDir, tz: o.TZ, now: t.now}
+		sl := &sysLogTool{src: o.Source, log: o.Log, dir: o.HostLogDir, tz: o.TZ, now: t.now, sem: make(chan struct{}, 1)}
 		if sl.dir == "" {
 			sl.dir = "/host/log"
 		}

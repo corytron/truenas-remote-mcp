@@ -22,7 +22,7 @@ func vmClient(t *testing.T, roles ...string) (*fake.Server, *truenas.Client) {
 	roles = append([]string{fake.RoleAlertListRead, fake.RoleAppsRead}, roles...) // what the first sync needs
 	s := fake.New(fake.Options{Roles: roles})
 	t.Cleanup(s.Close)
-	c := start(t, s, nil)
+	c := start(t, s, func(cfg *truenas.Config) { cfg.MaxFrameBytes = 8 << 20 })
 	waitSync(t, c)
 	return s, c
 }
@@ -185,5 +185,19 @@ func TestShortName(t *testing.T) {
 		if got := truenas.ShortName(in); got != want {
 			t.Errorf("%q = %q", in, got)
 		}
+	}
+}
+
+// Many disks over a long window must not make one reply near the 8 MiB frame
+// limit, which would drop the shared link (#137).
+func TestReportRepliesStaySmall(t *testing.T) {
+	s, c := vmClient(t)
+	s.SetNetdataDisks(50)
+	r, err := c.Report(context.Background(), 1440)
+	if err != nil || len(r.Disks) != 50 {
+		t.Fatalf("%d disks, %v", len(r.Disks), err)
+	}
+	if n := s.MaxNetdataReply(); n > 1500<<10 {
+		t.Fatalf("largest reply %d bytes", n)
 	}
 }

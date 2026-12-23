@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -190,11 +191,16 @@ func changeLog(cs []VMChange) string {
 	return b.String()
 }
 
+var passwordTail = regexp.MustCompile(`(?i)password\W.*`)
+
 // scrub replaces a secret, and its JSON-escaped form, in s.
 func scrub(s, secret string) string {
 	if secret == "" {
 		return s
 	}
+	// A value may hold commas, quotes or spaces, and TrueNAS may echo it
+	// escaped: from the word "password" to the end of the line goes too.
+	s = passwordTail.ReplaceAllString(s, "password: [hidden]")
 	s = strings.ReplaceAll(s, secret, "[hidden]")
 	if b, err := json.Marshal(secret); err == nil && len(b) > 2 {
 		s = strings.ReplaceAll(s, string(b[1:len(b)-1]), "[hidden]")
