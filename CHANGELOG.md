@@ -9,6 +9,10 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ## Unreleased
 
+## 1.0 beta 16 (2026-12-23)
+
+Virtual machines: see why one stopped, and manage them. Four diagnosis tools (VMs, system logs, jobs, load), and VM control and hardware changes behind two new settings that are off by default. Upgrading alone turns nothing on: the new roles, settings and log mount are in the install guide.
+
 ### Added
 - VM control and management, both off by default and each with its own consent checkbox (needs the `VM_DEVICE_WRITE` role): `TRUENAS_MCP_ENABLE_VM_CONTROL=true` adds `control_vm` (start, stop, restart, suspend, resume, power off, several VMs at once), and `TRUENAS_MCP_ENABLE_VM_MANAGE=true` adds `get_vm_options`, `edit_vm`, `edit_vm_device` (add, change or remove a disk, CD, NIC, display, PCI or USB device), `create_vm` (also cloning), `delete_vm` and `convert_vm_disk`. Every write previews first, refuses a disk that another VM uses, and destroying a disk needs the VM's name typed again; the display password is never shown or logged, and extra QEMU arguments cannot be set. See the install guide, Part 1 and Part 3 (#135).
 - `list_vms` showed the size of a RAW disk image in bytes as `size_gib`; it now shows GiB (#135).
