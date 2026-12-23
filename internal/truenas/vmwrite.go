@@ -257,8 +257,7 @@ type PCIChoice struct {
 	Available      bool
 	Critical       bool
 	Reason         string // TrueNAS's error text for a device that cannot be used
-	Group          int
-	GroupAddresses []string
+	Group          int    // -1 when it has none
 }
 
 // USBChoice is one device of vm.device.usb_passthrough_choices (no serial).
@@ -301,9 +300,8 @@ func decodePCI(raw json.RawMessage) []PCIChoice {
 			Class string `json:"class"`
 		} `json:"capability"`
 		Controller string `json:"controller_type"`
-		Group      struct {
-			Number    int      `json:"number"`
-			Addresses []string `json:"addresses"`
+		Group      *struct {
+			Number int `json:"number"`
 		} `json:"iommu_group"`
 		Available   bool            `json:"available"`
 		Critical    bool            `json:"critical"`
@@ -314,7 +312,10 @@ func decodePCI(raw json.RawMessage) []PCIChoice {
 	out := []PCIChoice{}
 	for id, d := range m {
 		c := PCIChoice{ID: id, Description: d.Description, Class: d.Capability.Class, ControllerType: d.Controller, Available: d.Available,
-			Critical: d.Critical, Group: d.Group.Number, GroupAddresses: d.Group.Addresses}
+			Critical: d.Critical, Group: -1}
+		if d.Group != nil {
+			c.Group = d.Group.Number
+		}
 		var e string
 		if json.Unmarshal(d.Error, &e) == nil {
 			c.Reason = e

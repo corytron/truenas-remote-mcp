@@ -427,7 +427,7 @@ func (s *Server) vmWriteReply(method string, params []json.RawMessage) (any, map
 	case "vm.device.passthrough_device_choices":
 		dev := func(class, desc string, group int, avail, critical bool, errText any) map[string]any {
 			return map[string]any{"capability": map[string]any{"class": class, "product": "Example", "vendor": "Example Inc"},
-				"controller_type": "VGA compatible controller", "iommu_group": map[string]any{"number": group, "addresses": []any{"0000:01:00.0", "0000:01:00.1"}},
+				"controller_type": "VGA compatible controller", "iommu_group": map[string]any{"number": group, "addresses": []any{map[string]any{"domain": "0x0000", "bus": "0x01", "slot": "0x00", "function": "0x0"}, map[string]any{"domain": "0x0000", "bus": "0x01", "slot": "0x00", "function": "0x1"}}},
 				"available": avail, "drivers": []any{}, "error": errText, "reset_mechanism_defined": true, "description": desc, "critical": critical, "device_path": "/sys/x"}
 		}
 		return map[string]any{

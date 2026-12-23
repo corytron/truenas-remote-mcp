@@ -763,7 +763,7 @@ func (m *vmManage) hostChecks(ctx context.Context, use map[string][]pathUse, b b
 		}
 		var group []string
 		for _, o := range ch.PCI {
-			if o.Group == d.Group && o.ID != d.ID && d.Group != 0 {
+			if o.Group == d.Group && o.ID != d.ID && d.Group >= 0 {
 				group = append(group, Sanitize(o.ID+" ("+o.Description+")"))
 			}
 		}
