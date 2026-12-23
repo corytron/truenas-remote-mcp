@@ -47,15 +47,6 @@ type Line struct {
 	Time time.Time // UTC
 }
 
-// Result is what a read found, oldest line first.
-type Result struct {
-	Lines   []Line
-	Scanned int
-	// SizeStop: the read stopped at the byte cap (or the data ran out of
-	// history that was kept) before it reached since or the line limit.
-	SizeStop bool
-}
-
 // Parser turns the time part of a line into a UTC time. Now is the clock used
 // to pick the year of a syslog line.
 type Parser struct {
@@ -69,10 +60,33 @@ var (
 	qemuRE   = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)(Z|[+-]\d{4})?[: ]`)
 )
 
-// Time parses the leading timestamp of line. Syslog lines have no year: it is
+// Time parses the leading timestamp of line (the earlier reading when a
+// local time happens twice). Syslog lines have no year: it is
 // the one that puts the line in the past (at Now), in the NAS's zone. QEMU
 // lines are UTC.
 func (p Parser) Time(line string) (time.Time, bool) {
+	t, _, ok := p.bounds(line)
+	return t, ok
+}
+
+// bounds is Time plus the later reading: at a DST fall-back the repeated hour
+// is ambiguous, and a stop at since must use the later one.
+func (p Parser) bounds(line string) (early, late time.Time, ok bool) {
+	t, ok := p.parse(line)
+	if !ok {
+		return t, t, false
+	}
+	late = t
+	if p.Source != SourceVM && p.Loc != nil {
+		a, b := t.In(p.Loc), t.Add(time.Hour).In(p.Loc)
+		if a.Hour() == b.Hour() && a.Minute() == b.Minute() {
+			late = t.Add(time.Hour)
+		}
+	}
+	return t, late, true
+}
+
+func (p Parser) parse(line string) (time.Time, bool) {
 	if p.Source == SourceVM {
 		return parseQEMU(line)
 	}
@@ -180,125 +194,51 @@ type Request struct {
 	P     Parser
 }
 
+// Result is what a read did. Lines go to the caller's emit function, newest
+// first, as they are read: nothing is held here.
+type Result struct {
+	Scanned int
+	// SizeStop: the read stopped at the byte cap (or the data ran out of
+	// history that was kept) before it reached since or the line limit.
+	SizeStop bool
+}
+
 // ReadFiles reads the log files newest first (current, then rotated) until
-// the request is satisfied.
-func ReadFiles(files []io.ReaderAt, sizes []int64, rq Request) (Result, error) {
-	var all []Line
+// the request is satisfied, giving each line to emit; emit returns false to
+// stop.
+func ReadFiles(files []io.ReaderAt, sizes []int64, rq Request, emit func(Line) bool) (Result, error) {
 	scannedBytes := int64(0)
 	res := Result{}
 	for i, f := range files {
 		if f == nil {
 			continue
 		}
-		part, done, err := tail(f, sizes[i], rq, rq.Lines-res.Scanned, MaxScanBytes-scannedBytes)
+		part, reason, err := tail(f, sizes[i], rq, rq.Lines-res.Scanned, MaxScanBytes-scannedBytes, emit)
+		res.Scanned += part.lines
 		if err != nil {
-			return Result{}, err
+			return res, err
 		}
-		res.Scanned += len(part.lines)
 		scannedBytes += part.bytes
-		all = append(part.lines, all...) // part is older than what is held
 		if part.stopped || res.Scanned >= rq.Lines {
 			break
 		}
-		if done == sizeStop {
+		if reason == sizeStop {
 			res.SizeStop = true
 			break
 		}
 	}
-	res.Lines = all
 	return res, nil
 }
 
 // ReadBytes reads data (a VM log fetched whole). cut says older bytes were
 // dropped before it reached here, so reaching its start is a size stop.
-func ReadBytes(data []byte, cut bool, rq Request) Result {
-	part, _, _ := tail(bytes.NewReader(data), int64(len(data)), rq, rq.Lines, MaxScanBytes)
-	return Result{Lines: part.lines, Scanned: len(part.lines),
-		SizeStop: cut && !part.stopped && len(part.lines) < rq.Lines}
-}
-
-const (
-	finished = iota
-	sizeStop
-)
-
-type tailPart struct {
-	lines   []Line // oldest first
-	bytes   int64
-	stopped bool // a line older than Since was reached
-}
-
-// tail reads r from its end: at most maxLines lines and maxBytes bytes.
-func tail(r io.ReaderAt, size int64, rq Request, maxLines int, maxBytes int64) (tailPart, int, error) {
-	var out tailPart
-	if maxLines <= 0 {
-		return out, finished, nil
-	}
-	pos := size
-	var carry []byte // the start of the line whose beginning is still unread
-	var rev []Line   // newest first
-	add := func(b []byte) bool {
-		line := string(b)
-		if len(line) > MaxLineBytes {
-			line = line[:MaxLineBytes]
-		}
-		line = strings.TrimSuffix(line, "\r")
-		t, ok := rq.P.Time(line)
-		if ok && !rq.Since.IsZero() && t.Before(rq.Since) {
-			out.stopped = true
-			return false
-		}
-		rev = append(rev, Line{Text: line, Time: t})
-		return len(rev) < maxLines
-	}
-	reason := finished
-	for pos > 0 {
-		if out.bytes >= maxBytes {
-			reason = sizeStop
-			break
-		}
-		n := int64(chunk)
-		if n > pos {
-			n = pos
-		}
-		buf := make([]byte, n)
-		if _, err := r.ReadAt(buf, pos-n); err != nil && err != io.EOF {
-			return tailPart{}, 0, err
-		}
-		pos -= n
-		out.bytes += n
-		buf = append(buf, carry...)
-		carry = nil
-		parts := bytes.Split(buf, []byte("\n"))
-		start := 0
-		if pos > 0 { // the first part may be the end of a longer line
-			carry, start = parts[0], 1
-		}
-		for i := len(parts) - 1; i >= start; i-- {
-			if i == len(parts)-1 && len(parts[i]) == 0 { // the final newline
-				continue
-			}
-			if !add(parts[i]) {
-				pos = 0
-				carry = nil
-				break
-			}
-		}
-		if len(rev) >= maxLines || out.stopped {
-			break
-		}
-	}
-	if pos == 0 && len(carry) > 0 && !out.stopped && len(rev) < maxLines {
-		add(carry)
-	}
-	for i := len(rev) - 1; i >= 0; i-- {
-		out.lines = append(out.lines, rev[i])
-	}
-	return out, reason, nil
+func ReadBytes(data []byte, cut bool, rq Request, emit func(Line) bool) Result {
+	part, _, _ := tail(bytes.NewReader(data), int64(len(data)), rq, rq.Lines, MaxScanBytes, emit)
+	return Result{Scanned: part.lines, SizeStop: cut && !part.stopped && part.lines < rq.Lines}
 }
 
 // ReadOpen reads open log files, newest first (a nil entry is skipped).
-func ReadOpen(files []*os.File, rq Request) (Result, error) {
+func ReadOpen(files []*os.File, rq Request, emit func(Line) bool) (Result, error) {
 	rs := make([]io.ReaderAt, len(files))
 	sizes := make([]int64, len(files))
 	for i, f := range files {
@@ -311,5 +251,84 @@ func ReadOpen(files []*os.File, rq Request) (Result, error) {
 		}
 		rs[i], sizes[i] = f, st.Size()
 	}
-	return ReadFiles(rs, sizes, rq)
+	return ReadFiles(rs, sizes, rq, emit)
+}
+
+const (
+	finished = iota
+	sizeStop
+)
+
+type tailPart struct {
+	lines   int // lines given to emit
+	bytes   int64
+	stopped bool // since was reached, or emit said stop
+}
+
+// tail reads r from its end: at most maxLines lines and maxBytes bytes, one
+// 64 KiB chunk and one capped partial line in memory at a time.
+func tail(r io.ReaderAt, size int64, rq Request, maxLines int, maxBytes int64, emit func(Line) bool) (tailPart, int, error) {
+	var out tailPart
+	if maxLines <= 0 {
+		return out, finished, nil
+	}
+	pos := size
+	var carry []byte // the start of the line whose beginning is still unread
+	done := false
+	add := func(b []byte) {
+		line := string(b)
+		if len(line) > MaxLineBytes {
+			line = line[:MaxLineBytes]
+		}
+		line = strings.TrimSuffix(line, "\r")
+		t, late, ok := rq.P.bounds(line)
+		if ok && !rq.Since.IsZero() && late.Before(rq.Since) {
+			out.stopped, done = true, true
+			return
+		}
+		out.lines++
+		if !emit(Line{Text: line, Time: t}) {
+			out.stopped, done = true, true
+		}
+		if out.lines >= maxLines {
+			done = true
+		}
+	}
+	reason := finished
+	for pos > 0 && !done {
+		if out.bytes >= maxBytes {
+			reason = sizeStop
+			break
+		}
+		n := int64(chunk)
+		if n > pos {
+			n = pos
+		}
+		buf := make([]byte, n, n+int64(len(carry)))
+		if _, err := r.ReadAt(buf, pos-n); err != nil && err != io.EOF {
+			return out, 0, err
+		}
+		pos -= n
+		out.bytes += n
+		buf = append(buf, carry...)
+		carry = nil
+		parts := bytes.Split(buf, []byte("\n"))
+		start := 0
+		if pos > 0 { // the first part may be the end of a longer line
+			carry, start = parts[0], 1
+			if len(carry) > MaxLineBytes { // only the head of a line is kept
+				carry = append([]byte(nil), carry[:MaxLineBytes]...)
+			}
+		}
+		for i := len(parts) - 1; i >= start && !done; i-- {
+			if i == len(parts)-1 && len(parts[i]) == 0 { // the final newline
+				continue
+			}
+			add(parts[i])
+		}
+	}
+	if pos == 0 && !done && len(carry) > 0 {
+		add(carry)
+	}
+	return out, reason, nil
 }

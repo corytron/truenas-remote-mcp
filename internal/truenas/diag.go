@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -123,6 +124,9 @@ type Report struct {
 	Interfaces, Disks []Graph
 }
 
+// netdataBatch is how many non-cpu graphs one request asks for.
+const netdataBatch = 10
+
 // Report reads cpu, memory, load and every interface and disk graph for the
 // last minutes (REPORTING_READ). Identifiers go to TrueNAS as given and come
 // back only as ShortName.
@@ -148,9 +152,50 @@ func (c *Client) Report(ctx context.Context, minutes int) (Report, error) {
 	}
 	now := time.Now()
 	win := map[string]int64{"start": now.Add(-time.Duration(minutes) * time.Minute).Unix(), "end": now.Unix()}
+	// A reply holds up to 2,999 rows per graph. A disk or interface row is a
+	// few numbers (about 70 KB a graph, so 10 is under 1 MB); the cpu graph
+	// has a column per thread (128 threads is about 2 MB), so it goes alone.
+	// All stay far below the 8 MiB frame limit, whose breach drops the shared
+	// link (#137).
+	var batches [][]q
+	var rest []q
+	for _, x := range qs {
+		if x.Name == "cpu" {
+			batches = append(batches, []q{x})
+		} else {
+			rest = append(rest, x)
+		}
+	}
+	for len(rest) > 0 {
+		n := min(netdataBatch, len(rest))
+		batches = append(batches, rest[:n])
+		rest = rest[n:]
+	}
+	results := make([][]netdataData, len(batches))
+	errs := make([]error, len(batches))
+	var wg sync.WaitGroup
+	gate := make(chan struct{}, 3)
+	for i := range batches {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case gate <- struct{}{}:
+				defer func() { <-gate }()
+			case <-ctx.Done():
+				errs[i] = ctx.Err()
+				return
+			}
+			errs[i] = c.query(ctx, "reporting.netdata_get_data", []any{batches[i], win}, &results[i])
+		}()
+	}
+	wg.Wait()
 	var data []netdataData
-	if err := c.query(ctx, "reporting.netdata_get_data", []any{qs, win}, &data); err != nil {
-		return Report{}, err
+	for i := range batches {
+		if errs[i] != nil {
+			return Report{}, errs[i]
+		}
+		data = append(data, results[i]...)
 	}
 	var r Report
 	for _, d := range data {

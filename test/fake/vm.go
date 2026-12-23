@@ -29,6 +29,8 @@ type vmState struct {
 	dlPath     string // non-empty: core.download answers this path instead
 	dlRedirect bool
 	downloads  int
+	disks      int // extra disks in the netdata graph list (SetNetdataDisks)
+	maxReply   int // largest netdata_get_data reply, bytes
 }
 
 // AddVM adds a VM (placeholder disk, NIC and a SPICE display with a password)
@@ -94,6 +96,12 @@ func (s *Server) SetDownloadPath(p string) { s.mu.Lock(); s.vmx.dlPath = p; s.mu
 // SetDownloadRedirect makes the download endpoint answer a redirect.
 func (s *Server) SetDownloadRedirect(v bool) { s.mu.Lock(); s.vmx.dlRedirect = v; s.mu.Unlock() }
 
+// SetNetdataDisks makes netdata list n disks (named sd0, sd1, ...) instead of two.
+func (s *Server) SetNetdataDisks(n int) { s.mu.Lock(); s.vmx.disks = n; s.mu.Unlock() }
+
+// MaxNetdataReply is the size in bytes of the largest netdata_get_data reply.
+func (s *Server) MaxNetdataReply() int { s.mu.Lock(); defer s.mu.Unlock(); return s.vmx.maxReply }
+
 // Downloads is how many log downloads were served.
 func (s *Server) Downloads() int { s.mu.Lock(); defer s.mu.Unlock(); return s.vmx.downloads }
 
@@ -156,6 +164,16 @@ func (s *Server) vmReply(method string, params []json.RawMessage) (any, bool) {
 		}
 		return []any{len(s.vmx.dlTokens), path}, true
 	case "reporting.netdata_graphs":
+		if n := s.vmx.disks; n > 0 {
+			ids := []any{}
+			for i := 0; i < n; i++ {
+				ids = append(ids, fmt.Sprintf("sd%d | Type: SSD | Model: Example | Serial: %s-%d", i, DiskSerial, i))
+			}
+			return []any{
+				map[string]any{"name": "cpu", "identifiers": []any{}},
+				map[string]any{"name": "disk", "identifiers": ids},
+			}, true
+		}
 		return []any{
 			map[string]any{"name": "cpu", "title": "CPU", "vertical_label": "%", "identifiers": []any{}},
 			map[string]any{"name": "memory", "title": "Memory", "vertical_label": "bytes", "identifiers": []any{}},
@@ -179,7 +197,16 @@ func (s *Server) vmReply(method string, params []json.RawMessage) (any, bool) {
 				}
 				g["legend"] = append([]any{"time"}, anys(names)...)
 				g["aggregations"] = map[string]any{"mean": m, "max": x, "min": m}
-				g["data"] = []any{[]any{1, 0}}
+				// Like TrueNAS: 2,999 rows a graph.
+				rows := make([]any, 2999)
+				for i := range rows {
+					row := []any{1700000000 + i}
+					for range names {
+						row = append(row, 12345+i)
+					}
+					rows[i] = row
+				}
+				g["data"] = rows
 			}
 			switch q.Name {
 			case "cpu":
@@ -195,7 +222,7 @@ func (s *Server) vmReply(method string, params []json.RawMessage) (any, bool) {
 					agg([]string{"received", "sent"}, []float64{10, 5}, []float64{50, 9})
 				}
 			case "disk":
-				if strings.HasPrefix(q.Identifier, "sdb") {
+				if strings.HasPrefix(q.Identifier, "sdb") && s.vmx.disks == 0 {
 					agg([]string{"reads", "writes"}, []float64{900, 100}, []float64{2000, 400})
 				} else {
 					agg([]string{"reads", "writes"}, []float64{1, 2}, []float64{3, 4})

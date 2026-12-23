@@ -67,6 +67,9 @@ type sysLogTool struct {
 	dir string
 	tz  string
 	now func() time.Time
+	// sem lets one read run at a time: a read holds up to 8 MiB (a VM log) or
+	// a chunk, and the container has 128 MiB (#137).
+	sem chan struct{}
 }
 
 func (s *sysLogTool) register(srv *sdk.Server) {
@@ -81,7 +84,9 @@ func (s *sysLogTool) register(srv *sdk.Server) {
 var qemuCmdRE = regexp.MustCompile(`^\s*-\S|^[A-Za-z_][A-Za-z0-9_]*=.*\\$|^/\S*qemu\S*(?: \\)?$`)
 
 // A secret object's data on a command line: hidden even when asked for.
-var qemuDataRE = regexp.MustCompile(`(?i)(\bdata"?\s*[=:]\s*"?)[^,"\s\\}]+`)
+// From the key to the end of the line: its value can hold commas, quotes and
+// spaces, so there is no safe place to stop.
+var qemuDataRE = regexp.MustCompile(`(?i)(\bdata"?\s*[=:]\s*).*$`)
 
 func (s *sysLogTool) get(ctx context.Context, req *sdk.CallToolRequest, in GetSystemLogsIn) (*sdk.CallToolResult, GetSystemLogsOut, error) {
 	out := GetSystemLogsOut{Lines: []LogLine{}}
@@ -108,38 +113,37 @@ func (s *sysLogTool) get(ctx context.Context, req *sdk.CallToolRequest, in GetSy
 		return nil, out, &toolError{codeBadLogInput, "vm is only for source vm"}
 	}
 	out.Source, out.LinesCapped = in.Source, lf.capped
+	select { // one read at a time; a waiting call honours its deadline
+	case s.sem <- struct{}{}:
+		defer func() { <-s.sem }()
+	case <-ctx.Done():
+		return nil, out, &toolError{CodeTimeout, "another system log read is running; try again"}
+	}
 	rq := hostlog.Request{Lines: lf.lines, Since: lf.since, P: hostlog.Parser{Source: in.Source, Now: s.now()}}
+	acc := newRevAcc(MaxLogBytes, strings.ToLower(in.Contains), in.Level, in.Skip, until)
+	emit := func(l hostlog.Line) bool {
+		text := l.Text
+		if in.Source == hostlog.SourceVM && qemuCmdRE.MatchString(text) {
+			if in.Contains == "" {
+				return true // read, but not a line to look at
+			}
+			text = qemuDataRE.ReplaceAllString(text, "${1}[redacted]")
+		}
+		acc.add(text, l.Time)
+		return true
+	}
 	var res hostlog.Result
 	var err error
 	if in.Source == hostlog.SourceVM {
-		res, out.VM, err = s.readVM(ctx, in.VM, rq)
+		res, out.VM, err = s.readVM(ctx, in.VM, rq, emit)
 	} else {
-		res, err = s.readHost(ctx, in.Source, rq)
+		res, err = s.readHost(ctx, in.Source, rq, emit)
 	}
 	if err != nil {
 		return nil, out, err
 	}
-	acc := newLogAcc(MaxLogBytes, strings.ToLower(in.Contains), lf.since, in.Level, in.Skip)
-	acc.until = until
-	for _, l := range res.Lines {
-		text := l.Text
-		if in.Source == hostlog.SourceVM && qemuCmdRE.MatchString(text) {
-			if in.Contains == "" {
-				continue // read, but not a line to look at
-			}
-			text = qemuDataRE.ReplaceAllString(text, "${1}[redacted]")
-		}
-		ev := truenas.LogEvent{Data: text}
-		if !l.Time.IsZero() {
-			ts := l.Time.UTC().Format(time.RFC3339Nano)
-			ev.Timestamp = &ts
-		}
-		acc.add(ev)
-	}
-	r := AppLogs{Lines: []LogLine{}}
-	acc.finish(&r)
-	out.Lines, out.Count, out.Scanned, out.Matched = r.Lines, r.Count, res.Scanned, r.Matched
-	out.Truncated, out.NextSkip = r.Truncated, r.NextSkip
+	acc.finish(&out)
+	out.Scanned = res.Scanned
 	if res.SizeStop {
 		out.Incomplete, out.Stop = true, stopSize
 	}
@@ -147,8 +151,72 @@ func (s *sysLogTool) get(ctx context.Context, req *sdk.CallToolRequest, in GetSy
 	return nil, out, nil
 }
 
+// revAcc takes lines newest first. It counts the newest `skip` matches without
+// holding them, then keeps matches until the byte budget is full and only
+// counts the rest, so memory is the budget whatever skip and lines are.
+type revAcc struct {
+	budget, skip  int
+	contains      string
+	level         *regexp.Regexp
+	until         time.Time
+	matched, size int
+	buf           []LogLine // newest first
+	full          bool
+}
+
+func newRevAcc(budget int, contains, level string, skip int, until time.Time) *revAcc {
+	a := &revAcc{budget: budget, contains: contains, skip: skip, until: until}
+	switch level {
+	case "error":
+		a.level = errorWordRE
+	case "warning":
+		a.level = warningWordRE
+	}
+	return a
+}
+
+func (a *revAcc) add(raw string, t time.Time) {
+	text := CleanLogLine(raw) // cleaned and redacted before any match
+	if !a.until.IsZero() && !t.IsZero() && t.After(a.until) {
+		return
+	}
+	if a.contains != "" && !strings.Contains(strings.ToLower(text), a.contains) {
+		return
+	}
+	if a.level != nil && !a.level.MatchString(text) {
+		return
+	}
+	a.matched++
+	if a.matched <= a.skip || a.full {
+		return
+	}
+	if a.size+len(text)+1 > a.budget {
+		a.full = true
+		return
+	}
+	ln := LogLine{Text: text}
+	if !t.IsZero() {
+		ln.Time = t.UTC().Format(time.RFC3339)
+	}
+	a.buf = append(a.buf, ln)
+	a.size += len(text) + 1
+}
+
+func (a *revAcc) finish(out *GetSystemLogsOut) {
+	n := len(a.buf)
+	out.Lines = make([]LogLine, n)
+	for i, l := range a.buf {
+		out.Lines[n-1-i] = l
+	}
+	out.Count, out.Matched = n, a.matched
+	out.Truncated = a.matched > a.skip+n
+	if out.Truncated {
+		out.NextSkip = a.skip + n
+	}
+}
+
 // readHost reads kern.log or syslog and its first rotation.
-func (s *sysLogTool) readHost(ctx context.Context, source string, rq hostlog.Request) (hostlog.Result, error) {
+func (s *sysLogTool) readHost(ctx context.Context, source string, rq hostlog.Request, emit func(hostlog.Line) bool) (hostlog.Result, error) {
 	cur, err := hostlog.OpenLog(s.dir, source, false)
 	if err == nil {
 		defer cur.Close()
@@ -168,13 +236,19 @@ func (s *sysLogTool) readHost(ctx context.Context, source string, rq hostlog.Req
 	}
 	if old != nil {
 		defer old.Close()
+		// Rotation between the two opens can leave both names on one file.
+		ci, e1 := cur.Stat()
+		oi, e2 := old.Stat()
+		if e1 == nil && e2 == nil && os.SameFile(ci, oi) {
+			old = nil
+		}
 	}
 	loc, terr := s.location(ctx)
 	if terr != nil {
 		return hostlog.Result{}, terr
 	}
 	rq.P.Loc = loc
-	return hostlog.ReadOpen([]*os.File{cur, old}, rq)
+	return hostlog.ReadOpen([]*os.File{cur, old}, rq, emit)
 }
 
 // location is the NAS timezone: TZ, else system.general.config.
@@ -199,7 +273,7 @@ func (s *sysLogTool) location(ctx context.Context) (*time.Location, error) {
 }
 
 // readVM downloads a VM's log and reads it.
-func (s *sysLogTool) readVM(ctx context.Context, name string, rq hostlog.Request) (hostlog.Result, string, error) {
+func (s *sysLogTool) readVM(ctx context.Context, name string, rq hostlog.Request, emit func(hostlog.Line) bool) (hostlog.Result, string, error) {
 	vms, err := s.src.VMs(ctx)
 	if err != nil {
 		var na *truenas.NotAuthorizedError
@@ -222,5 +296,5 @@ func (s *sysLogTool) readVM(ctx context.Context, name string, rq hostlog.Request
 		s.log.Warn("get_system_logs: vm log download failed", "err", err) // the URL is never in err
 		return hostlog.Result{}, "", &toolError{CodeNASError, "TrueNAS did not give the VM log; try again later"}
 	}
-	return hostlog.ReadBytes(data, cut, rq), Sanitize(vms[i].Name), nil
+	return hostlog.ReadBytes(data, cut, rq, emit), Sanitize(vms[i].Name), nil
 }

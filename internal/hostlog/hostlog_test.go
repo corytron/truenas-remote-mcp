@@ -97,6 +97,25 @@ func syslogLines(day int, n int) []string {
 	return out
 }
 
+// collect reads and returns the lines oldest first.
+func collect(files []*os.File, r Request) (Result, []Line) {
+	var rev []Line
+	res, err := ReadOpen(files, r, func(l Line) bool { rev = append(rev, l); return true })
+	if err != nil {
+		panic(err)
+	}
+	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
+		rev[i], rev[j] = rev[j], rev[i]
+	}
+	return res, rev
+}
+
+func collectBytes(data []byte, cut bool, r Request) (Result, []Line) {
+	var rev []Line
+	res := ReadBytes(data, cut, r, func(l Line) bool { rev = append(rev, l); return true })
+	return res, rev
+}
+
 func rq(lines int, since time.Time) Request {
 	return Request{Lines: lines, Since: since, P: Parser{Source: SourceKernel, Loc: time.UTC, Now: time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)}}
 }
@@ -116,26 +135,23 @@ func TestReadFilesRotation(t *testing.T) {
 	}
 	defer old.Close()
 
-	res, err := ReadOpen([]*os.File{cur, old}, rq(100, time.Time{}))
-	if err != nil {
-		t.Fatal(err)
+	res, ls := collect([]*os.File{cur, old}, rq(100, time.Time{}))
+	if len(ls) != 6 || ls[0].Text != "Dec 21 10:00:00 nas kernel: line 21-0" || !strings.HasSuffix(ls[5].Text, "line 22-2") {
+		t.Fatalf("lines = %+v", ls)
 	}
-	if len(res.Lines) != 6 || res.Lines[0].Text != "Dec 21 10:00:00 nas kernel: line 21-0" || !strings.HasSuffix(res.Lines[5].Text, "line 22-2") {
-		t.Fatalf("lines = %+v", res.Lines)
-	}
-	if res.SizeStop {
+	if res.SizeStop || res.Scanned != 6 {
 		t.Fatal("size stop")
 	}
 	// 4 lines: the 3 of the current file and the newest of the rotated one.
-	res, _ = ReadOpen([]*os.File{cur, old}, rq(4, time.Time{}))
-	if len(res.Lines) != 4 || !strings.HasSuffix(res.Lines[0].Text, "line 21-2") {
-		t.Fatalf("lines = %+v", res.Lines)
+	_, ls = collect([]*os.File{cur, old}, rq(4, time.Time{}))
+	if len(ls) != 4 || !strings.HasSuffix(ls[0].Text, "line 21-2") {
+		t.Fatalf("lines = %+v", ls)
 	}
 	// since stops inside the rotated file: only Dec 22 and the last Dec 21 line.
 	since := time.Date(2026, 12, 21, 10, 2, 0, 0, time.UTC)
-	res, _ = ReadOpen([]*os.File{cur, old}, rq(100, since))
-	if len(res.Lines) != 4 || !strings.HasSuffix(res.Lines[0].Text, "line 21-2") {
-		t.Fatalf("since: %+v", res.Lines)
+	_, ls = collect([]*os.File{cur, old}, rq(100, since))
+	if len(ls) != 4 || !strings.HasSuffix(ls[0].Text, "line 21-2") {
+		t.Fatalf("since: %+v", ls)
 	}
 	// A missing rotation is not an error.
 	os.Remove(filepath.Join(dir, "kern.log.1"))
@@ -156,14 +172,11 @@ func TestTailLongFileAcrossChunks(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	res, err := ReadOpen([]*os.File{f}, rq(4000, time.Time{}))
-	if err != nil {
-		t.Fatal(err)
+	_, ls := collect([]*os.File{f}, rq(4000, time.Time{}))
+	if len(ls) != 4000 {
+		t.Fatalf("%d lines", len(ls))
 	}
-	if len(res.Lines) != 4000 {
-		t.Fatalf("%d lines", len(res.Lines))
-	}
-	for i, l := range res.Lines { // every line whole, in order, across 64 KiB chunk edges
+	for i, l := range ls { // every line whole, in order, across 64 KiB chunk edges
 		want := fmt.Sprintf("row %05d", 1000+i)
 		if !strings.Contains(l.Text, want) || !strings.HasSuffix(l.Text, strings.Repeat("x", 40)) {
 			t.Fatalf("line %d = %q", i, l.Text)
@@ -175,14 +188,14 @@ func TestSizeStop(t *testing.T) {
 	// ReadBytes: a cut log that is read to its start without reaching since is a size stop.
 	data := []byte(strings.Join([]string{"2026-12-22 15:31:09.108+0000: a", "2026-12-22 15:31:10.108+0000: b"}, "\n") + "\n")
 	r := Request{Lines: 10, P: Parser{Source: SourceVM}}
-	if res := ReadBytes(data, true, r); !res.SizeStop || len(res.Lines) != 2 {
+	if res, ls := collectBytes(data, true, r); !res.SizeStop || len(ls) != 2 {
 		t.Fatalf("%+v", res)
 	}
-	if res := ReadBytes(data, false, r); res.SizeStop {
+	if res, _ := collectBytes(data, false, r); res.SizeStop {
 		t.Fatalf("%+v", res)
 	}
 	r.Since = time.Date(2026, 12, 22, 15, 31, 10, 0, time.UTC)
-	if res := ReadBytes(data, true, r); res.SizeStop || len(res.Lines) != 1 {
+	if res, ls := collectBytes(data, true, r); res.SizeStop || len(ls) != 1 {
 		t.Fatalf("since reached: %+v", res)
 	}
 }
@@ -224,5 +237,43 @@ func TestOpenLogRefusals(t *testing.T) {
 	// A missing current file is "not configured" (nothing to read).
 	if _, err := OpenLog(t.TempDir(), SourceKernel, false); err == nil {
 		t.Fatal("missing kern.log")
+	}
+}
+
+// At the DST fall-back the repeated 01:xx hour is ambiguous: since must not
+// drop a line that may be the later one (#137).
+func TestSinceAtDSTFallBack(t *testing.T) {
+	loc := ny(t)
+	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
+	p := Parser{Source: SourceKernel, Loc: loc, Now: now}
+	line := "Nov  1 01:30:00 nas kernel: x" // 05:30Z (EDT) or 06:30Z (EST)
+	early, late, ok := p.bounds(line)
+	if !ok || early.Format(time.RFC3339) != "2026-11-01T05:30:00Z" || late.Format(time.RFC3339) != "2026-11-01T06:30:00Z" {
+		t.Fatalf("%v %v", early, late)
+	}
+	// Not ambiguous: one reading.
+	if e, l, _ := p.bounds("Nov  1 03:30:00 nas kernel: x"); !e.Equal(l) {
+		t.Fatalf("%v %v", e, l)
+	}
+	dir := t.TempDir()
+	writeLog(t, dir, "kern.log", []string{"Nov  1 00:10:00 nas kernel: a", line, "Nov  1 03:00:00 nas kernel: c"})
+	f, _ := OpenLog(dir, SourceKernel, false)
+	defer f.Close()
+	r := Request{Lines: 10, Since: time.Date(2026, 11, 1, 6, 0, 0, 0, time.UTC), P: p}
+	if _, ls := collect([]*os.File{f}, r); len(ls) != 2 || !strings.Contains(ls[0].Text, "01:30:00") {
+		t.Fatalf("the 01:30 line was dropped: %+v", ls)
+	}
+}
+
+// A huge line without a newline does not grow the read's memory.
+func TestHugeLineBounded(t *testing.T) {
+	dir := t.TempDir()
+	big := strings.Repeat("x", 5<<20)
+	os.WriteFile(filepath.Join(dir, "syslog"), []byte("Dec 22 10:00:00 nas a: head\nDec 22 10:00:01 nas a: "+big+"\n"), 0o640)
+	f, _ := OpenLog(dir, SourceSystem, false)
+	defer f.Close()
+	_, ls := collect([]*os.File{f}, rq(10, time.Time{}))
+	if len(ls) != 2 || len(ls[1].Text) != MaxLineBytes || !strings.HasPrefix(ls[1].Text, "Dec 22 10:00:01") || ls[0].Text != "Dec 22 10:00:00 nas a: head" {
+		t.Fatalf("%d lines, last %d bytes", len(ls), len(ls[len(ls)-1].Text))
 	}
 }
