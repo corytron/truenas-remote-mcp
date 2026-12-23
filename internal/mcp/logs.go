@@ -482,6 +482,37 @@ func CleanLogLine(s string) string {
 	if len(s) > maxLogLineScan {
 		s = s[:maxLogLineScan]
 	}
+	if len(s) <= MaxLogLineChars && plainLine(s) {
+		return s
+	}
+	return cleanLogLineFull(s)
+}
+
+// secretHints are the fixed parts, lower case, of which every match of
+// authRE, secretRE, bearerRE and urlCredRE contains at least one.
+var secretHints = []string{"authorization", "pass", "pwd", "secret", "token", "api", "credential", "private", "bearer", "://"}
+
+// plainLine reports that cleanLogLineFull would return s unchanged. The
+// redaction patterns cost about 0.2 ms a line, which over 100,000 lines and
+// half a CPU is longer than a call may take; nearly all lines are plain.
+// Only pure ASCII qualifies: case folding in the patterns also matches
+// letters outside it.
+func plainLine(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c >= utf8.RuneSelf || c == 0x7f || (c < 0x20 && c != '\t') {
+			return false
+		}
+	}
+	low := strings.ToLower(s)
+	for _, h := range secretHints {
+		if strings.Contains(low, h) {
+			return false
+		}
+	}
+	return true
+}
+
+func cleanLogLineFull(s string) string {
 	s = strings.ToValidUTF8(s, "�")
 	s = ansiRE.ReplaceAllString(s, "")
 	s = strings.Map(func(r rune) rune {

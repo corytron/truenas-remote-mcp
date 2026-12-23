@@ -60,6 +60,10 @@ type Options struct {
 	// apps started, stopped or redeployed, at once (D33; defaults 3 and 8).
 	// Apps share per-app locks across both tools.
 	UpdateConcurrency, ControlConcurrency int
+	// VMControl turns on control_vm and VMManage the VM management tools
+	// (D37); nil means not listed. They share one lock per VM, apart from the
+	// app locks, and the response wait and job poll above.
+	VMControl, VMManage VMWriter
 	// SystemLogs turns on get_system_logs (D36); HostLogDir is the read-only
 	// mount of the NAS's /var/log and TZ the NAS timezone (else asked of
 	// TrueNAS).
@@ -145,6 +149,12 @@ func NewServer(o Options) *sdk.Server {
 	if o.Logs != nil {
 		instr += "get_app_logs reads the newest log lines of one app. "
 	}
+	if o.VMControl != nil {
+		instr += "control_vm can start, stop or restart a VM, only when the user asked for it (preview first). "
+	}
+	if o.VMManage != nil {
+		instr += "edit_vm, edit_vm_device, create_vm, delete_vm and convert_vm_disk change VMs, only when the user asked for it (preview first). "
+	}
 	if o.SystemLogs {
 		instr += "get_system_logs reads the NAS's kernel and system logs and a VM's QEMU log. "
 	}
@@ -152,7 +162,7 @@ func NewServer(o Options) *sdk.Server {
 		WebsiteURL: "https://github.com/corytron/truenas-remote-mcp", Icons: serverIcons(o.Resource)}, &sdk.ServerOptions{
 		Instructions: instr + untrustedNote,
 	})
-	s.AddReceivingMiddleware(clientLog(o.Log), toolTiming(o.Log, t.now), toolDeadline(), toolRecovery(o.Log))
+	s.AddReceivingMiddleware(clientLog(o.Log), toolTiming(o.Log, t.now), toolDeadline(), toolRecovery(o.Log), hideInputValues())
 	ro := func(title string) *sdk.ToolAnnotations {
 		f := false
 		return &sdk.ToolAnnotations{Title: title, ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &f}
@@ -206,6 +216,28 @@ func NewServer(o Options) *sdk.Server {
 			c.poll = DefaultJobPoll
 		}
 		c.register(s)
+	}
+	if o.VMControl != nil || o.VMManage != nil {
+		vlocks := newAppLocks() // one lock per VM name, keyed apart from the apps
+		mk := func(w VMWriter) *vmBase {
+			b := &vmBase{w: w, log: o.Log, locks: vlocks, timeout: o.ControlTimeout, responseWait: o.ResponseWait, poll: o.JobPoll}
+			if b.timeout <= 0 {
+				b.timeout = DefaultControlTimeout
+			}
+			if b.responseWait <= 0 {
+				b.responseWait = DefaultResponseWait
+			}
+			if b.poll <= 0 {
+				b.poll = DefaultJobPoll
+			}
+			return b
+		}
+		if o.VMControl != nil {
+			(&vmControl{vmBase: mk(o.VMControl), sem: make(chan struct{}, concurrency(o.ControlConcurrency, DefaultControlConcurrency))}).register(s)
+		}
+		if o.VMManage != nil {
+			(&vmManage{mk(o.VMManage)}).register(s)
+		}
 	}
 	if o.Logs != nil {
 		l := &logTool{r: o.Logs, log: o.Log, selfApp: o.SelfApp, quiet: o.LogQuiet, total: o.LogTotal, selfImagePfx: SelfImagePrefix}

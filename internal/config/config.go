@@ -41,6 +41,8 @@ const (
 	EnvAppUpdates     = "TRUENAS_MCP_ENABLE_APP_UPDATES"   // "true" turns on update_app (design §5, D27); default off
 	EnvAppControl     = "TRUENAS_MCP_ENABLE_APP_CONTROL"   // "true" turns on control_app (design §5, D32); default off
 	EnvAppLogs        = "TRUENAS_MCP_ENABLE_APP_LOGS"      // "true" turns on get_app_logs (design §5, D32); default off
+	EnvVMControl      = "TRUENAS_MCP_ENABLE_VM_CONTROL"    // "true" turns on control_vm (design §5, D37); default off
+	EnvVMManage       = "TRUENAS_MCP_ENABLE_VM_MANAGE"     // "true" turns on the VM management tools (design §5, D37); default off
 	EnvSystemLogs     = "TRUENAS_MCP_ENABLE_SYSTEM_LOGS"   // "true" turns on get_system_logs (design §5, D36); default off
 	EnvHostLogDir     = "TRUENAS_MCP_HOST_LOG_DIR"         // read-only mount of the NAS's /var/log; default /host/log (D36)
 	EnvUpdateConc     = "TRUENAS_MCP_UPDATE_CONCURRENCY"   // 1-16, default 3: apps updated at once (design §7, D33)
@@ -75,6 +77,10 @@ type Config struct {
 	SystemLogs bool
 	HostLogDir string
 	TZ         string
+	// VMControl turns on control_vm and the truenas:vms:control scope; VMManage
+	// the VM management tools and truenas:vms:manage (D37). Both need the
+	// VM_DEVICE_WRITE role.
+	VMControl, VMManage bool
 	// AppControl turns on control_app and the truenas:apps:control scope (D32).
 	AppControl bool
 	// UpdateConcurrency and ControlConcurrency cap the apps updated, and the
@@ -162,6 +168,18 @@ func Load(args []string, getenv func(string) string, readFile func(string) ([]by
 		c.SystemLogs = true
 	default:
 		return c, fmt.Errorf("config: %s must be true or false, got %q", EnvSystemLogs, v)
+	}
+	for _, f := range []struct {
+		env string
+		dst *bool
+	}{{EnvVMControl, &c.VMControl}, {EnvVMManage, &c.VMManage}} {
+		switch v := strings.ToLower(strings.TrimSpace(getenv(f.env))); v {
+		case "", "false":
+		case "true":
+			*f.dst = true
+		default:
+			return c, fmt.Errorf("config: %s must be true or false, got %q", f.env, v)
+		}
 	}
 	c.HostLogDir = strings.TrimRight(orDefault(strings.TrimSpace(getenv(EnvHostLogDir)), "/host/log"), "/")
 	c.TZ = strings.TrimSpace(getenv("TZ"))

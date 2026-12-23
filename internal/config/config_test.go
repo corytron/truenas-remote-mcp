@@ -337,3 +337,22 @@ func TestLoadSystemLogs(t *testing.T) {
 		t.Fatal("bad value accepted")
 	}
 }
+
+func TestLoadVMFlags(t *testing.T) {
+	m := base()
+	if c, err := Load(nil, env(m), files(secrets), stat600); err != nil || c.VMControl || c.VMManage {
+		t.Fatalf("default: %+v %v", c, err)
+	}
+	m[EnvVMControl] = "true"
+	if c, err := Load(nil, env(m), files(secrets), stat600); err != nil || !c.VMControl || c.VMManage {
+		t.Fatalf("control: %+v %v", c, err)
+	}
+	m[EnvVMManage] = "true"
+	if c, err := Load(nil, env(m), files(secrets), stat600); err != nil || !c.VMControl || !c.VMManage {
+		t.Fatalf("both: %+v %v", c, err)
+	}
+	m[EnvVMManage] = "yes"
+	if _, err := Load(nil, env(m), files(secrets), stat600); err == nil {
+		t.Fatal("bad value accepted")
+	}
+}

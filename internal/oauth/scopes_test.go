@@ -335,3 +335,36 @@ func TestSystemLogsScope(t *testing.T) {
 		t.Fatalf("ticked: %d %v", code, tok)
 	}
 }
+
+// VM scopes (design §3.3, D37): two more optional checkboxes; manage does not imply control.
+func TestVMScopes(t *testing.T) {
+	claude := map[string]string{"scope": ScopeRead + " " + ScopeOffline}
+	for _, c := range []struct{ scope, field, text string }{
+		{ScopeVMsControl, "allow_vm_control", "Start, stop and restart virtual machines"},
+		{ScopeVMsManage, "allow_vm_manage", "Create, change and delete virtual machines and their disks"},
+	} {
+		off := newEnv(t, NewMemStore())
+		off.login()
+		if r := off.get("/authorize?" + off.authParams(map[string]string{"scope": ScopeRead + " " + c.scope}).Encode()); !strings.Contains(r.Header.Get("Location"), "error=invalid_scope") {
+			t.Fatalf("%s accepted while off", c.scope)
+		}
+		e := newEnvScopes(t, NewMemStore(), ScopesFor(false, false, false, c.scope))
+		e.login()
+		f, page := e.consent(e.authParams(claude))
+		if !strings.Contains(page, `name="`+c.field+`"`) || !strings.Contains(page, c.text) || strings.Contains(page, "checked") {
+			t.Fatalf("%s consent page: %s", c.scope, page)
+		}
+		f.Set(c.field, "1")
+		code, tok := e.exchange(e.approve(f, "approve").Query().Get("code"), nil)
+		if code != 200 || !slices.Contains(strings.Fields(tok["scope"].(string)), c.scope) {
+			t.Fatalf("ticked: %d %v", code, tok)
+		}
+		other := ScopeVMsManage
+		if c.scope == ScopeVMsManage {
+			other = ScopeVMsControl
+		}
+		if slices.Contains(strings.Fields(tok["scope"].(string)), other) {
+			t.Fatalf("%s implied %s", c.scope, other)
+		}
+	}
+}

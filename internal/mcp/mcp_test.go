@@ -133,10 +133,16 @@ func newRig(t *testing.T, src Source, j Journal, mod func(*Options)) *rig {
 		mod(&o)
 	}
 	var scopes []string
-	if o.Updater != nil || o.Logs != nil || o.SystemLogs {
+	if o.Updater != nil || o.Logs != nil || o.SystemLogs || o.VMControl != nil || o.VMManage != nil {
 		var extra []string
 		if o.SystemLogs {
 			extra = append(extra, oauth.ScopeSystemLogs)
+		}
+		if o.VMControl != nil {
+			extra = append(extra, oauth.ScopeVMsControl)
+		}
+		if o.VMManage != nil {
+			extra = append(extra, oauth.ScopeVMsManage)
 		}
 		scopes = oauth.ScopesFor(o.Updater != nil, o.Logs != nil, o.Control != nil, extra...)
 	}
@@ -698,6 +704,7 @@ func TestNoMapSchemas(t *testing.T) {
 	// Every optional tool is on, so none can hide a map (#129, D36).
 	r, _ := updateRig(t, func(o *Options) {
 		o.Control, o.Logs, o.SystemLogs = o.Updater.(Controller), o.Updater.(LogReader), true
+		o.VMControl, o.VMManage = o.Updater.(VMWriter), o.Updater.(VMWriter)
 	})
 	res, err := r.session(t).ListTools(context.Background(), nil)
 	if err != nil {

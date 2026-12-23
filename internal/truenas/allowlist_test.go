@@ -2,7 +2,9 @@ package truenas
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -22,14 +24,18 @@ import (
 var readMethods = []string{"alert.list", "app.container_log_follow", "app.query", "app.upgrade_summary", "auth.login_ex", "core.get_jobs", "core.subscribe",
 	"certificate.query", "disk.query", "disk.temperatures", "pool.query", "pool.scrub.query", "pool.snapshottask.query",
 	"system.reboot.info", "system.version", "update.config", "update.status", "core.unsubscribe",
-	"vm.query", "vm.get_available_memory", "core.download", "system.general.config", "reporting.netdata_graphs", "reporting.netdata_get_data"}
+	"vm.query", "vm.get_available_memory", "core.download", "system.general.config", "reporting.netdata_graphs", "reporting.netdata_get_data",
+	"vm.device.nic_attach_choices", "vm.device.bind_choices", "vm.device.disk_choices", "vm.device.passthrough_device_choices",
+	"vm.device.usb_passthrough_choices", "vm.device.iommu_enabled", "vm.cpu_model_choices", "vm.resolution_choices", "pool.dataset.query"}
 
 // TestWriteAllowlist pins the write path (D27): writeMethods is exactly
 // app.upgrade, app.pull_images and the control_app trio (app.start, app.stop,
 // app.redeploy), every method literal the package passes to
 // call/callOn is a known read, and callWrite gets only allowlisted ones.
 func TestWriteAllowlist(t *testing.T) {
-	if got := slices.Sorted(maps.Keys(writeMethods)); !slices.Equal(got, []string{"app.pull_images", "app.redeploy", "app.start", "app.stop", "app.upgrade"}) {
+	if got := slices.Sorted(maps.Keys(writeMethods)); !slices.Equal(got, []string{"app.pull_images", "app.redeploy", "app.start", "app.stop", "app.upgrade",
+		"vm.clone", "vm.create", "vm.delete", "vm.device.convert", "vm.device.create", "vm.device.delete", "vm.device.update",
+		"vm.poweroff", "vm.restart", "vm.resume", "vm.start", "vm.stop", "vm.suspend", "vm.update"}) {
 		t.Fatalf("writeMethods = %v", got)
 	}
 	fset := token.NewFileSet()
@@ -77,7 +83,9 @@ func TestWriteAllowlist(t *testing.T) {
 			return true
 		})
 	}
-	for _, w := range []string{"callWrite app.upgrade", "callWrite app.pull_images", "callWrite app.start", "callWrite app.stop", "callWrite app.redeploy"} {
+	for _, w := range []string{"callWrite app.upgrade", "callWrite app.pull_images", "callWrite app.start", "callWrite app.stop", "callWrite app.redeploy",
+		"callWrite vm.start", "callWrite vm.poweroff", "callWrite vm.suspend", "callWrite vm.resume", "callWrite vm.stop", "callWrite vm.restart", "callWrite vm.create",
+		"callWrite vm.update", "callWrite vm.clone", "callWrite vm.delete", "callWrite vm.device.create", "callWrite vm.device.update", "callWrite vm.device.delete", "callWrite vm.device.convert"} {
 		if !seen[w] {
 			t.Errorf("expected %s", w)
 		}
@@ -143,6 +151,23 @@ func TestCallWriteRefuses(t *testing.T) {
 			t.Errorf("callWrite(%s) = %v, want ErrNotConnected", m, err)
 		}
 	}
+	for _, m := range []string{"vm.start", "vm.stop", "vm.restart", "vm.poweroff", "vm.suspend", "vm.resume", "vm.create", "vm.update", "vm.clone", "vm.delete", "vm.device.create", "vm.device.update", "vm.device.delete", "vm.device.convert"} {
+		if err := c.callWrite(context.Background(), m, nil, nil); !errors.Is(err, ErrNotConnected) {
+			t.Errorf("callWrite(%s) = %v, want ErrNotConnected", m, err)
+		}
+	}
+	for _, m := range []string{"vm.migrate", "vm.export", "vm.import", "vm.set_boot_order", "vm.query", "vm.device.query", "vm.stop_force"} {
+		if err := c.callWrite(context.Background(), m, nil, nil); !errors.Is(err, ErrWriteRefused) {
+			t.Errorf("callWrite(%q) = %v, want ErrWriteRefused", m, err)
+		}
+	}
+	// The power and job helpers take only their own actions.
+	if err := c.VMPower(context.Background(), "stop", 1); !errors.Is(err, ErrWriteRefused) {
+		t.Errorf("VMPower(stop) = %v", err)
+	}
+	if _, err := c.VMJob(context.Background(), "poweroff", 1); !errors.Is(err, ErrWriteRefused) {
+		t.Errorf("VMJob(poweroff) = %v", err)
+	}
 	// StartControl takes only the three actions.
 	for _, a := range []string{"create", "delete", "update", "rollback", ""} {
 		if _, err := c.StartControl(context.Background(), a, "nextcloud"); !errors.Is(err, ErrWriteRefused) {
@@ -184,5 +209,44 @@ func TestNeverSelectOrCall(t *testing.T) {
 			}
 			return true
 		})
+	}
+}
+
+// TestNoCommandLineArgsInWritePayloads (D37): no struct type or field of a VM
+// write payload may carry command_line_args, in a name or a tag. The read
+// model (vm.go) is allowed to know it exists, to say "custom args set".
+func TestNoCommandLineArgsInWritePayloads(t *testing.T) {
+	fset := token.NewFileSet()
+	af, err := parser.ParseFile(fset, "vmwrite.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ast.Inspect(af, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.Field:
+			for _, nm := range x.Names {
+				if strings.Contains(strings.ToLower(nm.Name), "commandline") || strings.Contains(strings.ToLower(nm.Name), "qemu") {
+					t.Errorf("%s: field %s", fset.Position(nm.Pos()), nm.Name)
+				}
+			}
+			if x.Tag != nil && strings.Contains(x.Tag.Value, "command_line_args") {
+				t.Errorf("%s: tag %s", fset.Position(x.Pos()), x.Tag.Value)
+			}
+		case *ast.BasicLit:
+			if strings.Contains(x.Value, "command_line_args") {
+				t.Errorf("%s: literal %s", fset.Position(x.Pos()), x.Value)
+			}
+		}
+		return true
+	})
+	b, _ := json.Marshal(VMSettings{})
+	var m map[string]any
+	_ = json.Unmarshal(b, &m)
+	if len(m) != 0 {
+		t.Errorf("empty settings serialize to %s", b)
+	}
+	full := VMDeviceAttrs{DType: "DISPLAY", Password: new(string)}
+	if strings.Contains(fmt.Sprintf("%v %+v %#v %s", full, full, full, full), "Password") {
+		t.Error("device attributes print their fields")
 	}
 }
