@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -81,6 +83,30 @@ func toolDeadline() sdk.Middleware {
 				msg = timeoutWriteMessage
 			}
 			return toolErrorResult(&toolError{CodeTimeout, msg}), nil
+		}
+	}
+}
+
+var valueEcho = regexp.MustCompile(`: .* has type`)
+
+// hideInputValues keeps the SDK's input validation from echoing a value it
+// rejected (it prints the value, and a display password of the wrong JSON
+// type is one): the path and the expected type stay, the value goes.
+func hideInputValues() sdk.Middleware {
+	return func(next sdk.MethodHandler) sdk.MethodHandler {
+		return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
+			res, err := next(ctx, method, req)
+			if method != "tools/call" {
+				return res, err
+			}
+			if r, ok := res.(*sdk.CallToolResult); ok && r != nil && r.IsError {
+				for _, c := range r.Content {
+					if tc, ok := c.(*sdk.TextContent); ok && strings.HasPrefix(tc.Text, "validating ") {
+						tc.Text = valueEcho.ReplaceAllString(tc.Text, ": (value hidden) has type")
+					}
+				}
+			}
+			return res, err
 		}
 	}
 }

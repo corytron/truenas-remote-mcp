@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -31,14 +32,17 @@ type vmState struct {
 	downloads  int
 
 	// D37 knobs.
-	startErr   string // vm.start fails with this ENOMEM message
-	ignoreStop bool   // vm.stop succeeds but the guest keeps running
-	echoInput  bool   // vm.update and vm.device.* fail with the input echoed
-	failDevAt  int    // the nth vm.device.create fails (1-based)
-	devCreates int
-	nextDevID  int64
-	disks      int // extra disks in the netdata graph list (SetNetdataDisks)
-	maxReply   int // largest netdata_get_data reply, bytes
+	startErr    string // vm.start fails with this ENOMEM message
+	ignoreStop  bool   // vm.stop succeeds but the guest keeps running
+	echoInput   bool   // vm.update and vm.device.* fail with the input echoed
+	failDevAt   int    // the nth vm.device.create fails (1-based)
+	devCreates  int
+	nextDevID   int64
+	freeZvols   []string // zvols nothing uses yet (disk_choices); full paths, "+" spelling
+	truncations int
+	convertAs   int64 // non-zero: vm.device.convert answers this job id (a full queue)
+	disks       int   // extra disks in the netdata graph list (SetNetdataDisks)
+	maxReply    int   // largest netdata_get_data reply, bytes
 }
 
 // AddVM adds a VM (placeholder disk, NIC and a SPICE display with a password)
@@ -68,6 +72,31 @@ func (s *Server) AddVM(name, state string, autostart bool) int64 {
 	}
 	s.vmx.vms = append(s.vmx.vms, vm)
 	return id
+}
+
+// AddFreeZvol makes a zvol (a dataset name such as "tank/my disk") exist with
+// nothing attached: disk_choices lists it. Its path is stored, like TrueNAS
+// does, with "+" for a space.
+func (s *Server) AddFreeZvol(name string) {
+	s.mu.Lock()
+	s.vmx.freeZvols = append(s.vmx.freeZvols, zvolPath(name))
+	s.mu.Unlock()
+}
+
+// SetConvertAnswerJob makes vm.device.convert answer this existing job's id
+// without starting one, as TrueNAS does for a third convert when one runs and
+// one is queued (lock_queue_size 1).
+func (s *Server) SetConvertAnswerJob(id int64) { s.mu.Lock(); s.vmx.convertAs = id; s.mu.Unlock() }
+
+func zvolPath(name string) string {
+	return "/dev/zvol/" + strings.ReplaceAll(strings.TrimPrefix(name, "/dev/zvol/"), " ", "+")
+}
+
+// normAttrs applies TrueNAS's own spelling to a device's attributes.
+func normAttrs(a map[string]any) {
+	if p, ok := a["path"].(string); ok && strings.HasPrefix(p, "/dev/zvol/") {
+		a["path"] = zvolPath(p)
+	}
 }
 
 // SetVMState changes a VM's state.
@@ -381,11 +410,38 @@ func (s *Server) vmWriteReply(method string, params []json.RawMessage) (any, map
 	case "vm.device.bind_choices":
 		return map[string]any{"0.0.0.0": "0.0.0.0", "192.0.2.10": "192.0.2.10"}, nil, true
 	case "vm.device.disk_choices":
-		return map[string]any{"/dev/zvol/tank/spare": "tank/spare"}, nil, true
+		out := map[string]any{"/dev/zvol/tank/spare": "tank/spare"}
+		for _, z := range s.vmx.freeZvols {
+			out[z] = strings.ReplaceAll(strings.TrimPrefix(z, "/dev/zvol/"), "+", " ")
+		}
+		for _, v := range s.vmx.vms { // zvols a VM uses are listed too (attachment vm.devices.query)
+			for _, d := range v["devices"].([]any) {
+				if a := d.(map[string]any)["attributes"].(map[string]any); a["dtype"] == "DISK" {
+					if p, _ := a["path"].(string); p != "" {
+						out[p] = strings.TrimPrefix(p, "/dev/zvol/")
+					}
+				}
+			}
+		}
+		return out, nil, true
 	case "vm.device.passthrough_device_choices":
-		return map[string]any{"pci_0000_01_00_0": map[string]any{"error": nil}}, nil, true
+		dev := func(class, desc string, group int, avail, critical bool, errText any) map[string]any {
+			return map[string]any{"capability": map[string]any{"class": class, "product": "Example", "vendor": "Example Inc"},
+				"controller_type": "VGA compatible controller", "iommu_group": map[string]any{"number": group, "addresses": []any{"0000:01:00.0", "0000:01:00.1"}},
+				"available": avail, "drivers": []any{}, "error": errText, "reset_mechanism_defined": true, "description": desc, "critical": critical, "device_path": "/sys/x"}
+		}
+		return map[string]any{
+			"pci_0000_01_00_0": dev("Display controller", "Example GPU", 1, true, false, nil),
+			"pci_0000_01_00_1": dev("Multimedia controller", "Example GPU audio", 1, true, false, nil),
+			"pci_0000_00_1f_3": dev("Serial bus controller", "Host SATA controller", 2, false, false, "device is in use by the host driver ahci"),
+			"pci_0000_00_00_0": dev("Bridge", "Host bridge", 3, true, true, nil),
+			"pci_0000_00_08_0": dev("System peripheral", "Example peripheral", 4, true, false, nil),
+		}, nil, true
 	case "vm.device.usb_passthrough_choices":
-		return map[string]any{"usb_1_2": map[string]any{"capability": map[string]any{"vendor_id": "0x1234", "product_id": "0x5678"}}}, nil, true
+		return map[string]any{
+			"usb_1_2": map[string]any{"capability": map[string]any{"vendor": "Example", "product": "Stick", "vendor_id": "0x1234", "product_id": "0x5678", "bus": "1", "device": "2", "serial": DiskSerial}, "available": true, "error": nil},
+			"usb_1_3": map[string]any{"capability": map[string]any{"vendor": "Example", "product": "Hub", "vendor_id": "0x1111", "product_id": "0x2222"}, "available": false, "error": "in use"},
+		}, nil, true
 	case "vm.device.iommu_enabled":
 		return true, nil, true
 	case "vm.cpu_model_choices":
@@ -394,11 +450,14 @@ func (s *Server) vmWriteReply(method string, params []json.RawMessage) (any, map
 		return map[string]any{"1920x1080": "1920x1080", "1024x768": "1024x768"}, nil, true
 	case "pool.dataset.query":
 		out := []any{map[string]any{"id": "tank/spare", "volsize": map[string]any{"parsed": int64(5) << 30}}}
+		for _, z := range s.vmx.freeZvols {
+			out = append(out, map[string]any{"id": strings.ReplaceAll(strings.TrimPrefix(z, "/dev/zvol/"), "+", " "), "volsize": map[string]any{"parsed": int64(3) << 30}})
+		}
 		for _, v := range s.vmx.vms {
 			for _, d := range v["devices"].([]any) {
 				a := d.(map[string]any)["attributes"].(map[string]any)
-				if p, _ := a["path"].(string); a["dtype"] == "DISK" && strings.HasPrefix(p, "/dev/zvol/") {
-					out = append(out, map[string]any{"id": strings.TrimPrefix(p, "/dev/zvol/"), "volsize": map[string]any{"parsed": int64(10) << 30}})
+				if p, _ := a["path"].(string); a["dtype"] == "DISK" && strings.HasPrefix(p, "/dev/zvol/") && !slices.Contains(s.vmx.freeZvols, p) {
+					out = append(out, map[string]any{"id": strings.ReplaceAll(strings.TrimPrefix(p, "/dev/zvol/"), "+", " "), "volsize": map[string]any{"parsed": int64(10) << 30}})
 				}
 			}
 		}
@@ -428,6 +487,10 @@ func (s *Server) vmWriteReply(method string, params []json.RawMessage) (any, map
 		}
 		return direct(nil)
 	case "vm.stop", "vm.restart", "vm.device.convert":
+		if method == "vm.device.convert" && s.vmx.convertAs != 0 {
+			s.recordWrite(method, params)
+			return direct(s.vmx.convertAs)
+		}
 		jid := s.startJobLocked(method, params)
 		if v := s.vmByID(id); v != nil && method != "vm.device.convert" {
 			switch {
@@ -524,6 +587,7 @@ func (s *Server) vmWriteReply(method string, params []json.RawMessage) (any, map
 		if v == nil {
 			return fail(-32001, "[ENOENT] no such VM", "ENOENT")
 		}
+		normAttrs(in.Attributes)
 		s.vmx.nextDevID++
 		did := 1000 + s.vmx.nextDevID
 		v["devices"] = append(v["devices"].([]any), map[string]any{"id": did, "vm": in.VM, "order": in.Order, "attributes": in.Attributes})
@@ -543,6 +607,18 @@ func (s *Server) vmWriteReply(method string, params []json.RawMessage) (any, map
 		}
 		_ = json.Unmarshal(params[1], &in)
 		a := d["attributes"].(map[string]any)
+		normAttrs(in.Attributes)
+		if a["dtype"] == "RAW" {
+			// validate_model fills exists=false: an update that does not say
+			// the file exists is refused. A size that differs truncates the file.
+			if in.Attributes["exists"] != true {
+				return fail(-32001, "[EINVAL] attributes.path: Path must not exist", "EINVAL")
+			}
+			if sz, ok := in.Attributes["size"].(float64); ok {
+				a["size"] = int64(sz)
+				s.vmx.truncations++
+			}
+		}
 		for k, x := range in.Attributes {
 			a[k] = x
 		}
@@ -570,3 +646,6 @@ func (s *Server) vmWriteReply(method string, params []json.RawMessage) (any, map
 	}
 	return nil, nil, false
 }
+
+// Truncations is how many RAW files a vm.device.update cut or extended.
+func (s *Server) Truncations() int { s.mu.Lock(); defer s.mu.Unlock(); return s.vmx.truncations }

@@ -105,7 +105,7 @@ func (d *VMDevice) UnmarshalJSON(b []byte) error {
 		d.Bus = a.Type
 	}
 	if n, err := a.Size.Int64(); err == nil {
-		d.SizeGiB = n
+		d.SizeGiB = n >> 30 // TrueNAS stores the RAW size in bytes
 	}
 	if n, err := a.Port.Int64(); err == nil {
 		d.Port = n

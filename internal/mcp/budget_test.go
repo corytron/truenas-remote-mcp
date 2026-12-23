@@ -8,7 +8,7 @@ import (
 
 // ToolListBudget is the trimmed size of descriptions plus input schemas with
 // every feature on, plus 10% (design §5, D35). Raise it only on purpose.
-const toolListBudget = 22560 // size 20,501 B (descriptions 8,956 + input schemas 11,545) + 10%; 10,443 B before the seven VM tools of D37 (#135), whose typed settings structs are the bulk: two copies each of the VM and device settings (create and edit)
+const toolListBudget = 22660 // size 20,599 B (descriptions 8,972 + input schemas 11,627) + 10%; 10,443 B before the seven VM tools of D37 (#135), whose typed settings structs are the bulk: two copies each of the VM and device settings (create and edit)
 
 func TestToolListBudget(t *testing.T) {
 	r, _ := updateRig(t, func(o *Options) {

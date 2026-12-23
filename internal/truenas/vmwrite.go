@@ -20,23 +20,23 @@ import (
 // VMSettings is the part of a VM a client may set (vm.create, vm.update).
 // A nil field is not sent.
 type VMSettings struct {
-	Name            *string `json:"name,omitempty"`
-	Description     *string `json:"description,omitempty"`
-	Autostart       *bool   `json:"autostart,omitempty"`
-	VCPUs           *int    `json:"vcpus,omitempty"`
-	Cores           *int    `json:"cores,omitempty"`
-	Threads         *int    `json:"threads,omitempty"`
-	Memory          *int64  `json:"memory,omitempty"` // MiB
-	MinMemory       *int64  `json:"min_memory,omitempty"`
-	CPUMode         *string `json:"cpu_mode,omitempty"`
-	CPUModel        *string `json:"cpu_model,omitempty"`
-	Bootloader      *string `json:"bootloader,omitempty"`
-	SecureBoot      *bool   `json:"enable_secure_boot,omitempty"` // vm.create only; VMUpdate drops it
-	TPM             *bool   `json:"trusted_platform_module,omitempty"`
-	HyperV          *bool   `json:"hyperv_enlightenments,omitempty"`
-	EnsureDisplay   *bool   `json:"ensure_display_device,omitempty"`
-	Time            *string `json:"time,omitempty"`
-	ShutdownTimeout *int    `json:"shutdown_timeout,omitempty"`
+	Name            *string         `json:"name,omitempty"`
+	Description     *string         `json:"description,omitempty"`
+	Autostart       *bool           `json:"autostart,omitempty"`
+	VCPUs           *int            `json:"vcpus,omitempty"`
+	Cores           *int            `json:"cores,omitempty"`
+	Threads         *int            `json:"threads,omitempty"`
+	Memory          *int64          `json:"memory,omitempty"`     // MiB
+	MinMemory       json.RawMessage `json:"min_memory,omitempty"` // a number, or null to clear it
+	CPUMode         *string         `json:"cpu_mode,omitempty"`
+	CPUModel        *string         `json:"cpu_model,omitempty"`
+	Bootloader      *string         `json:"bootloader,omitempty"`
+	SecureBoot      *bool           `json:"enable_secure_boot,omitempty"` // vm.create only; VMUpdate drops it
+	TPM             *bool           `json:"trusted_platform_module,omitempty"`
+	HyperV          *bool           `json:"hyperv_enlightenments,omitempty"`
+	EnsureDisplay   *bool           `json:"ensure_display_device,omitempty"`
+	Time            *string         `json:"time,omitempty"`
+	ShutdownTimeout *int            `json:"shutdown_timeout,omitempty"`
 }
 
 // VMUSB is the usb object of a USB device.
@@ -54,7 +54,7 @@ type VMDeviceAttrs struct {
 	Type           *string `json:"type,omitempty"` // bus, NIC model or display protocol
 	Exists         *bool   `json:"exists,omitempty"`
 	Boot           *bool   `json:"boot,omitempty"`
-	Size           *int64  `json:"size,omitempty"` // RAW, GiB
+	Size           *int64  `json:"size,omitempty"` // RAW, bytes
 	LogicalSector  *int64  `json:"logical_sectorsize,omitempty"`
 	PhysicalSector *int64  `json:"physical_sectorsize,omitempty"`
 	IOType         *string `json:"iotype,omitempty"`
@@ -248,10 +248,31 @@ func RPCMessage(err error, secrets ...string) (string, bool) {
 	return m, true
 }
 
+// PCIChoice is one device of vm.device.passthrough_device_choices.
+type PCIChoice struct {
+	ID             string
+	Description    string
+	Class          string
+	ControllerType string
+	Available      bool
+	Critical       bool
+	Reason         string // TrueNAS's error text for a device that cannot be used
+	Group          int
+	GroupAddresses []string
+}
+
+// USBChoice is one device of vm.device.usb_passthrough_choices (no serial).
+type USBChoice struct {
+	ID, Vendor, Product, VendorID, ProductID string
+	Available                                bool
+}
+
 // VMChoices are the valid values the manage tools offer (get_vm_options).
 type VMChoices struct {
-	NICAttach, Bind, Disks, PCI, USB, CPUModels, Resolutions []string
-	IOMMU                                                    bool
+	NICAttach, Bind, Disks, CPUModels, Resolutions []string
+	PCI                                            []PCIChoice
+	USB                                            []USBChoice
+	IOMMU                                          bool
 }
 
 // choiceKeys turns a choices answer (a map keyed by name, or a list) into a
@@ -274,7 +295,63 @@ func choiceKeys(raw json.RawMessage) []string {
 	return out
 }
 
-// VMChoices reads the choice lists (VM_DEVICE_READ and VM_READ).
+func decodePCI(raw json.RawMessage) []PCIChoice {
+	var m map[string]struct {
+		Capability struct {
+			Class string `json:"class"`
+		} `json:"capability"`
+		Controller string `json:"controller_type"`
+		Group      struct {
+			Number    int      `json:"number"`
+			Addresses []string `json:"addresses"`
+		} `json:"iommu_group"`
+		Available   bool            `json:"available"`
+		Critical    bool            `json:"critical"`
+		Error       json.RawMessage `json:"error"`
+		Description string          `json:"description"`
+	}
+	_ = json.Unmarshal(raw, &m)
+	out := []PCIChoice{}
+	for id, d := range m {
+		c := PCIChoice{ID: id, Description: d.Description, Class: d.Capability.Class, ControllerType: d.Controller, Available: d.Available,
+			Critical: d.Critical, Group: d.Group.Number, GroupAddresses: d.Group.Addresses}
+		var e string
+		if json.Unmarshal(d.Error, &e) == nil {
+			c.Reason = e
+		}
+		out = append(out, c)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+func decodeUSB(raw json.RawMessage) []USBChoice {
+	var m map[string]struct {
+		Capability struct {
+			Product, Vendor     string
+			ProductID, VendorID string `json:"-"`
+		} `json:"capability"`
+		Available bool `json:"available"`
+	}
+	var ids map[string]struct {
+		Capability struct {
+			ProductID string `json:"product_id"`
+			VendorID  string `json:"vendor_id"`
+		} `json:"capability"`
+	}
+	_ = json.Unmarshal(raw, &m)
+	_ = json.Unmarshal(raw, &ids)
+	out := []USBChoice{}
+	for id, d := range m {
+		out = append(out, USBChoice{ID: id, Vendor: d.Capability.Vendor, Product: d.Capability.Product,
+			VendorID: ids[id].Capability.VendorID, ProductID: ids[id].Capability.ProductID, Available: d.Available})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// VMChoices reads the choice lists (VM_DEVICE_READ and VM_READ). The
+// passthrough lists keep only what the tools show: no serials.
 func (c *Client) VMChoices(ctx context.Context) (VMChoices, error) {
 	var r struct{ nic, bind, disk, pci, usb, cpu, res, iommu json.RawMessage }
 	for _, q := range []struct {
@@ -289,8 +366,8 @@ func (c *Client) VMChoices(ctx context.Context) (VMChoices, error) {
 			return VMChoices{}, err
 		}
 	}
-	out := VMChoices{NICAttach: choiceKeys(r.nic), Bind: choiceKeys(r.bind), Disks: choiceKeys(r.disk), PCI: choiceKeys(r.pci),
-		USB: choiceKeys(r.usb), CPUModels: choiceKeys(r.cpu), Resolutions: choiceKeys(r.res)}
+	out := VMChoices{NICAttach: choiceKeys(r.nic), Bind: choiceKeys(r.bind), Disks: choiceKeys(r.disk), PCI: decodePCI(r.pci),
+		USB: decodeUSB(r.usb), CPUModels: choiceKeys(r.cpu), Resolutions: choiceKeys(r.res)}
 	_ = json.Unmarshal(r.iommu, &out.IOMMU)
 	return out, nil
 }

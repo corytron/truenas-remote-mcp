@@ -599,7 +599,7 @@ func TestConvertVMDisk(t *testing.T) {
 func TestGetVMOptions(t *testing.T) {
 	r, s, _ := vmRig(t, nil)
 	m := structured(t, call(t, r.session(t), "get_vm_options", nil))
-	if m["iommu_enabled"] != true || len(m["nic_attach"].([]any)) != 2 || len(m["free_disks"].([]any)) != 1 || len(m["cpu_models"].([]any)) != 2 || len(m["usb_devices"].([]any)) != 1 {
+	if m["iommu_enabled"] != true || len(m["nic_attach"].([]any)) != 2 || len(m["free_disks"].([]any)) != 1 || len(m["pci_devices"].([]any)) != 2 || m["pci_left_out"] != float64(3) || len(m["cpu_models"].([]any)) != 2 || len(m["usb_devices"].([]any)) != 1 {
 		t.Fatalf("options: %v", m)
 	}
 	noWrites(t, s)

@@ -34,7 +34,7 @@ type VMSettingsIn struct {
 	Cores               *int    `json:"cores,omitempty"`
 	Threads             *int    `json:"threads,omitempty"`
 	MemoryMiB           *int64  `json:"memory_mib,omitempty"`
-	MinMemoryMiB        *int64  `json:"min_memory_mib,omitempty"`
+	MinMemoryMiB        *int64  `json:"min_memory_mib,omitempty" jsonschema:"0 clears it (no minimum)"`
 	CPUMode             *string `json:"cpu_mode,omitempty" jsonschema:"CUSTOM, HOST-MODEL, HOST-PASSTHROUGH"`
 	CPUModel            *string `json:"cpu_model,omitempty"`
 	Bootloader          *string `json:"bootloader,omitempty" jsonschema:"UEFI or UEFI_CSM"`
@@ -175,7 +175,7 @@ func (m *vmManage) drive(ctx context.Context, req *sdk.CallToolRequest, wait con
 			return vmRun{out: out}
 		})
 	if busy != "" {
-		return VMWriteOut{}, &toolError{CodeBusy, "the VM " + Sanitize(busy) + " already has a change running; try again when it has finished"}
+		return VMWriteOut{}, &toolError{CodeBusy, "another change that involves " + Sanitize(strings.TrimPrefix(busy, "disk:")) + " is running; try again when it has finished"}
 	}
 	if r.err != nil {
 		return VMWriteOut{}, r.err
@@ -300,12 +300,34 @@ func checkFSPath(what, p, prefix string) (string, *toolError) {
 	if strings.Contains(p, "..") {
 		return "", invalid("%s path must not contain ..", what)
 	}
-	c := path.Clean(p)
+	c := canonPath(p)
 	if !strings.HasPrefix(c, prefix) || len(c) == len(prefix) {
 		return "", invalid("%s path must be under %s", what, prefix)
 	}
 	return c, nil
 }
+
+const zvolPrefix = "/dev/zvol/"
+
+// canonPath is the one spelling of a path that is compared, locked and sent:
+// cleaned, and for a zvol with a space in its name the "+" TrueNAS stores
+// (both spellings are one zvol to it).
+func canonPath(p string) string {
+	c := path.Clean(p)
+	if strings.HasPrefix(c, zvolPrefix) {
+		c = zvolPrefix + strings.ReplaceAll(strings.TrimPrefix(c, zvolPrefix), " ", "+")
+	}
+	return c
+}
+
+// datasetOf maps a zvol path back to its dataset name (the reverse of the
+// "+" spelling), for size lookups.
+func datasetOf(p string) string {
+	return strings.ReplaceAll(strings.TrimPrefix(canonPath(p), zvolPrefix), "+", " ")
+}
+
+// diskLock is the lock key of a disk path, taken for every path a write uses.
+func diskLock(p string) string { return "disk:" + canonPath(p) }
 
 // checkZvolName validates a "<pool>/<name>" zvol name and returns its path.
 func checkZvolName(n string) (string, *toolError) {
@@ -331,7 +353,7 @@ func diskPathUse(vms []truenas.VM) map[string][]pathUse {
 	for _, v := range vms {
 		for _, d := range v.Devices {
 			if (d.Type == "DISK" || d.Type == "RAW") && d.Path != "" {
-				p := path.Clean(d.Path)
+				p := canonPath(d.Path)
 				out[p] = append(out[p], pathUse{v.Name, v.Status.State, d.ID})
 			}
 		}
@@ -437,7 +459,7 @@ func settingsPayload(s VMSettingsIn, vm *truenas.VM, create bool) (truenas.VMSet
 		str("name", s.Name, v.Name, &p.Name),
 		str("description", s.Description, v.Description, &p.Description),
 		num("vcpus", s.VCPUs, v.VCPUs, &p.VCPUs, 1), num("cores", s.Cores, v.Cores, &p.Cores, 1), num("threads", s.Threads, v.Thread, &p.Threads, 1),
-		num64("memory_mib", s.MemoryMiB, v.MemoryMiB, &p.Memory, 256), num64("min_memory_mib", s.MinMemoryMiB, v.MinMemoryMiB, &p.MinMemory, 256),
+		num64("memory_mib", s.MemoryMiB, v.MemoryMiB, &p.Memory, 256),
 		str("cpu_mode", s.CPUMode, v.CPUMode, &p.CPUMode, "CUSTOM", "HOST-MODEL", "HOST-PASSTHROUGH"),
 		str("cpu_model", s.CPUModel, v.CPUModel, &p.CPUModel),
 		str("bootloader", s.Bootloader, v.Bootloader, &p.Bootloader, "UEFI", "UEFI_CSM"),
@@ -446,6 +468,20 @@ func settingsPayload(s VMSettingsIn, vm *truenas.VM, create bool) (truenas.VMSet
 	} {
 		if e != nil {
 			return p, nil, e
+		}
+	}
+	if mm := s.MinMemoryMiB; mm != nil {
+		switch {
+		case *mm == 0:
+			if v.MinMemoryMiB != 0 || create {
+				p.MinMemory = json.RawMessage("null")
+				add("min_memory_mib", fmt.Sprint(v.MinMemoryMiB), "none")
+			}
+		case *mm < 256:
+			return p, nil, invalid("min_memory_mib must be at least 256, or 0 for none")
+		case create || *mm != v.MinMemoryMiB:
+			p.MinMemory = json.RawMessage(fmt.Sprint(*mm))
+			add("min_memory_mib", fmt.Sprint(v.MinMemoryMiB), fmt.Sprint(*mm))
 		}
 	}
 	boolean("autostart", s.Autostart, v.Autostart, &p.Autostart)
@@ -465,6 +501,8 @@ type builtDevice struct {
 	attrs   truenas.VMDeviceAttrs
 	changes []VMChange
 	path    string // the DISK or RAW path it uses, for in_use ("" if none)
+	zvol    bool   // path is an existing zvol: it must be in disk_choices
+	pci     string // the PCI device asked for
 	secrets []string
 }
 
@@ -501,7 +539,12 @@ func buildDevice(dtype string, s DeviceSettingsIn, old *truenas.VMDevice) (built
 		{"new_zvol_name", "DISK", s.NewZvolName != nil, deref(s.NewZvolName), nil, func(a *truenas.VMDeviceAttrs) {}},
 		{"new_zvol_size_gib", "DISK", s.NewZvolSizeGiB != nil, deref(s.NewZvolSizeGiB), nil, func(a *truenas.VMDeviceAttrs) {}},
 		{"boot", "RAW", s.Boot != nil, deref(s.Boot), func(d truenas.VMDevice) string { return fmt.Sprint(d.Boot) }, func(a *truenas.VMDeviceAttrs) { a.Boot = s.Boot }},
-		{"size_gib", "RAW", s.SizeGiB != nil, deref(s.SizeGiB), func(d truenas.VMDevice) string { return fmt.Sprint(d.SizeGiB) }, func(a *truenas.VMDeviceAttrs) { a.Size = s.SizeGiB }},
+		{"size_gib", "RAW", s.SizeGiB != nil, deref(s.SizeGiB), func(d truenas.VMDevice) string { return fmt.Sprint(d.SizeGiB) }, func(a *truenas.VMDeviceAttrs) {
+			if s.SizeGiB != nil {
+				v := *s.SizeGiB << 30
+				a.Size = &v
+			}
+		}},
 		{"logical_sectorsize", "DISK RAW", s.LogicalSector != nil, deref(s.LogicalSector), func(d truenas.VMDevice) string { return fmt.Sprint(d.LogicalSector) }, func(a *truenas.VMDeviceAttrs) { a.LogicalSector = s.LogicalSector }},
 		{"physical_sectorsize", "DISK RAW", s.PhysicalSector != nil, deref(s.PhysicalSector), func(d truenas.VMDevice) string { return fmt.Sprint(d.PhysicalSector) }, func(a *truenas.VMDeviceAttrs) { a.PhysicalSector = s.PhysicalSector }},
 		{"iotype", "DISK RAW", s.IOType != nil, deref(s.IOType), func(d truenas.VMDevice) string { return d.IOType }, func(a *truenas.VMDeviceAttrs) { a.IOType = s.IOType }},
@@ -588,6 +631,7 @@ func buildDevice(dtype string, s DeviceSettingsIn, old *truenas.VMDevice) (built
 		if dtype != "CDROM" { // CD images may be shared
 			b.path = p
 		}
+		b.zvol = dtype == "DISK" && (adding || canonPath(o.Path) != p)
 	}
 	// New zvol (DISK add).
 	if s.NewZvolName != nil || s.NewZvolSizeGiB != nil {
@@ -612,7 +656,11 @@ func buildDevice(dtype string, s DeviceSettingsIn, old *truenas.VMDevice) (built
 			return b, invalid("usb_vendor_id and usb_product_id go together")
 		}
 		a.USB = &truenas.VMUSB{VendorID: *s.USBVendorID, ProductID: *s.USBProductID}
-		b.changes = append(b.changes, VMChange{"usb", "", *s.USBVendorID + ":" + *s.USBProductID})
+		from := ""
+		if !adding && (o.USBVendor != "" || o.USBProduct != "") {
+			from = o.USBVendor + ":" + o.USBProduct
+		}
+		b.changes = append(b.changes, VMChange{"usb", from, *s.USBVendorID + ":" + *s.USBProductID})
 	}
 	if s.Port != nil && (*s.Port < 1 || *s.Port > 65535) || s.WebPort != nil && (*s.WebPort < 1 || *s.WebPort > 65535) {
 		return b, invalid("ports must be 1 to 65535")
@@ -644,7 +692,27 @@ func buildDevice(dtype string, s DeviceSettingsIn, old *truenas.VMDevice) (built
 		if dtype == "RAW" {
 			exists := s.SizeGiB == nil
 			a.Exists = &exists
+			if exists {
+				b.changes = append(b.changes, VMChange{"file", "", "uses the existing file at the path"})
+			} else {
+				b.changes = append(b.changes, VMChange{"file", "", fmt.Sprintf("creates a new file of %d GiB at the path (the path must not exist)", *s.SizeGiB)})
+			}
 		}
+	} else if dtype == "RAW" {
+		// An update must say the file exists, or TrueNAS refuses it (or
+		// creates an empty file at a new path); it must never resize: a
+		// smaller size truncates the image at once.
+		if s.SizeGiB != nil {
+			return b, invalid("size_gib cannot be changed on an existing RAW device: it would cut or extend the image file")
+		}
+		yes := true
+		a.Exists = &yes
+	}
+	if dtype == "RAW" && s.SizeGiB != nil && *s.SizeGiB < 1 {
+		return b, invalid("size_gib must be at least 1")
+	}
+	if dtype == "PCI" && s.PCIDevice != nil && (adding || *s.PCIDevice != o.PCI) {
+		b.pci = *s.PCIDevice
 	}
 	if !adding && len(b.changes) == 0 && a.USB == nil && a.CreateZvol == nil {
 		return b, invalid("those settings already match the device")
@@ -652,18 +720,94 @@ func buildDevice(dtype string, s DeviceSettingsIn, old *truenas.VMDevice) (built
 	return b, nil
 }
 
+// CodeHostDevice is the error for a PCI device the host cannot give away.
+const CodeHostDevice = "host_device"
+
+// hostChecks applies what the choice lists say to a device request: an
+// existing zvol must be one TrueNAS offers (it leaves out zvols that a share
+// or replication uses, and ours says in_use for one a VM has), and a PCI
+// device must be available and not critical. The other devices of its IOMMU
+// group go into out.Warnings: they move with it.
+func (m *vmManage) hostChecks(ctx context.Context, use map[string][]pathUse, b builtDevice, skipDev int64, out *VMWriteOut) *toolError {
+	if !b.zvol && b.pci == "" {
+		return nil
+	}
+	ch, err := m.w.VMChoices(ctx)
+	if err != nil {
+		m.log.Warn("vm choices failed", "err", err)
+		return &toolError{CodeNASError, "TrueNAS did not answer the VM choices query; try again later"}
+	}
+	if b.zvol {
+		if e := inUse(use, b.path, skipDev); e != nil {
+			return e
+		}
+		if !zvolFree(ch.Disks, b.path) {
+			return &toolError{CodeInUse, Sanitize(b.path) + " is not a free zvol: it does not exist, or something else on the NAS (a share, a replication) uses it; get_vm_options lists the free ones"}
+		}
+	}
+	if b.pci != "" {
+		i := slices.IndexFunc(ch.PCI, func(d truenas.PCIChoice) bool { return d.ID == b.pci })
+		if i < 0 {
+			return &toolError{CodeHostDevice, Sanitize(b.pci) + " is not a passthrough device; get_vm_options lists them"}
+		}
+		d := ch.PCI[i]
+		switch {
+		case d.Critical:
+			return &toolError{CodeHostDevice, Sanitize(b.pci) + " is critical for the NAS (a bridge, memory or the like) and cannot be given to a VM"}
+		case !d.Available:
+			why := "TrueNAS says it is not available"
+			if d.Reason != "" {
+				why += ": " + Sanitize(d.Reason)
+			}
+			return &toolError{CodeHostDevice, Sanitize(b.pci) + ": " + why}
+		}
+		var group []string
+		for _, o := range ch.PCI {
+			if o.Group == d.Group && o.ID != d.ID && d.Group != 0 {
+				group = append(group, Sanitize(o.ID+" ("+o.Description+")"))
+			}
+		}
+		if len(group) > 0 {
+			out.Warnings = append(out.Warnings, "the other devices in its IOMMU group go with it: "+strings.Join(group, ", "))
+		}
+	}
+	return nil
+}
+
+func zvolFree(choices []string, p string) bool {
+	return slices.ContainsFunc(choices, func(c string) bool { return canonPath(c) == p })
+}
+
 // ---------- get_vm_options ----------
+
+// VMPCIOption is one device that can be given to a VM.
+type VMPCIOption struct {
+	ID             string `json:"id"`
+	Description    string `json:"description"`
+	ControllerType string `json:"controller_type,omitempty"`
+	IOMMUGroup     int    `json:"iommu_group"`
+}
+
+// VMUSBOption is one USB device that can be given to a VM.
+type VMUSBOption struct {
+	ID        string `json:"id"`
+	Vendor    string `json:"vendor,omitempty"`
+	Product   string `json:"product,omitempty"`
+	VendorID  string `json:"vendor_id,omitempty"`
+	ProductID string `json:"product_id,omitempty"`
+}
 
 // VMOptionsOut is the get_vm_options result.
 type VMOptionsOut struct {
-	NICAttach   []string `json:"nic_attach" jsonschema:"interfaces a NIC can attach to"`
-	Bind        []string `json:"display_bind" jsonschema:"addresses a display can listen on"`
-	FreeDisks   []string `json:"free_disks" jsonschema:"zvol paths no VM uses yet"`
-	PCI         []string `json:"pci_devices" jsonschema:"devices that can be passed through"`
-	USB         []string `json:"usb_devices"`
-	CPUModels   []string `json:"cpu_models"`
-	Resolutions []string `json:"resolutions"`
-	IOMMU       bool     `json:"iommu_enabled" jsonschema:"PCI passthrough needs it"`
+	NICAttach   []string      `json:"nic_attach" jsonschema:"interfaces a NIC can attach to"`
+	Bind        []string      `json:"display_bind" jsonschema:"addresses a display can listen on"`
+	FreeDisks   []string      `json:"free_disks" jsonschema:"existing zvol paths a DISK or a conversion can use"`
+	PCI         []VMPCIOption `json:"pci_devices" jsonschema:"available, non-critical PCI devices; devices of one IOMMU group go together"`
+	PCILeftOut  int           `json:"pci_left_out" jsonschema:"devices not listed: unavailable, critical, or system peripherals"`
+	USB         []VMUSBOption `json:"usb_devices" jsonschema:"available USB devices"`
+	CPUModels   []string      `json:"cpu_models"`
+	Resolutions []string      `json:"resolutions"`
+	IOMMU       bool          `json:"iommu_enabled" jsonschema:"PCI passthrough needs it"`
 }
 
 func (m *vmManage) getVMOptions(ctx context.Context, req *sdk.CallToolRequest, _ struct{}) (*sdk.CallToolResult, VMOptionsOut, error) {
@@ -683,8 +827,33 @@ func (m *vmManage) getVMOptions(ctx context.Context, req *sdk.CallToolRequest, _
 		}
 		return o
 	}
-	return nil, VMOptionsOut{NICAttach: cl(c.NICAttach), Bind: cl(c.Bind), FreeDisks: cl(c.Disks), PCI: cl(c.PCI), USB: cl(c.USB),
-		CPUModels: cl(c.CPUModels), Resolutions: cl(c.Resolutions), IOMMU: c.IOMMU}, nil
+	// TrueNAS lists zvols a VM already uses too; leave those out.
+	var free []string
+	if vms, err := m.w.VMs(ctx); err == nil {
+		use := diskPathUse(vms)
+		for _, d := range c.Disks {
+			if len(use[canonPath(d)]) == 0 {
+				free = append(free, d)
+			}
+		}
+	} else {
+		return nil, out, &toolError{CodeNASError, "TrueNAS did not answer the VM query; try again later"}
+	}
+	out = VMOptionsOut{NICAttach: cl(c.NICAttach), Bind: cl(c.Bind), FreeDisks: cl(free), CPUModels: cl(c.CPUModels), Resolutions: cl(c.Resolutions),
+		IOMMU: c.IOMMU, PCI: []VMPCIOption{}, USB: []VMUSBOption{}}
+	for _, d := range c.PCI {
+		if !d.Available || d.Critical || d.Class == "System peripheral" || d.Class == "Performance counters" {
+			out.PCILeftOut++
+			continue
+		}
+		out.PCI = append(out.PCI, VMPCIOption{Sanitize(d.ID), Sanitize(d.Description), Sanitize(d.ControllerType), d.Group})
+	}
+	for _, d := range c.USB {
+		if d.Available {
+			out.USB = append(out.USB, VMUSBOption{Sanitize(d.ID), Sanitize(d.Vendor), Sanitize(d.Product), Sanitize(d.VendorID), Sanitize(d.ProductID)})
+		}
+	}
+	return nil, out, nil
 }
 
 // ---------- edit_vm ----------
@@ -719,14 +888,14 @@ func (m *vmManage) editVM(ctx context.Context, req *sdk.CallToolRequest, in Edit
 			return nil, invalid("those settings already match the VM")
 		}
 		lock := lockNamesOf(vm.Name)
-		if in.Settings.Name != nil {
+		if payload.Name != nil { // a name equal to the current one is no change
 			if vm.Status.State != "STOPPED" {
 				return nil, &toolError{CodeWrongState, "a VM can only be renamed while it is stopped; it is " + Sanitize(vm.Status.State)}
 			}
-			if vmByName(vms, *in.Settings.Name) != nil {
-				return nil, invalid("a VM named %q already exists", Sanitize(*in.Settings.Name))
+			if vmByName(vms, *payload.Name) != nil {
+				return nil, invalid("a VM named %q already exists", Sanitize(*payload.Name))
 			}
-			lock = append(lock, *in.Settings.Name)
+			lock = append(lock, *payload.Name)
 		}
 		p := &vmPlan{lock: lock, out: VMWriteOut{VM: Sanitize(vm.Name), Action: "edit", Changes: changes, RestartNeeded: isActive(vm.Status.State)}}
 		if p.out.RestartNeeded {
@@ -808,20 +977,28 @@ func (m *vmManage) editVMDevice(ctx context.Context, req *sdk.CallToolRequest, i
 			if terr != nil && !(terr.Message == "those settings already match the device" && in.Order != nil) {
 				return nil, terr
 			}
+			skip := int64(-1)
+			if dev != nil {
+				skip = dev.ID
+			}
 			if b.path != "" {
-				skip := int64(-1)
-				if dev != nil {
-					skip = dev.ID
-				}
 				if e := inUse(use, b.path, skip); e != nil {
 					return nil, e
 				}
+				p.lock = append(p.lock, diskLock(b.path))
+			}
+			if e := m.hostChecks(ctx, use, b, skip, &p.out); e != nil {
+				return nil, e
 			}
 			if in.Action == "add" {
 				p.out.Changes = append(p.out.Changes, VMChange{"device", "", dtype})
 			}
 			if in.Order != nil {
-				p.out.Changes = append(p.out.Changes, VMChange{"order", "", fmt.Sprint(*in.Order)})
+				from := ""
+				if dev != nil {
+					from = fmt.Sprint(dev.Order)
+				}
+				p.out.Changes = append(p.out.Changes, VMChange{"order", from, fmt.Sprint(*in.Order)})
 			}
 			p.out.Changes = append(p.out.Changes, b.changes...)
 			p.secrets = b.secrets
@@ -855,20 +1032,21 @@ func (m *vmManage) editVMDevice(ctx context.Context, req *sdk.CallToolRequest, i
 				return nil, invalid("delete_storage only applies to DISK and RAW devices")
 			}
 			if storage {
+				p.lock = append(p.lock, diskLock(dev.Path))
 				dp := VMDiskPlan{Path: Sanitize(dev.Path), Type: dev.Type, Fate: "kept"}
 				if in.DeleteStorage {
-					if e := inUse(use, path.Clean(dev.Path), dev.ID); e != nil {
+					if e := inUse(use, canonPath(dev.Path), dev.ID); e != nil {
 						return nil, e
 					}
 					dp.Fate = "destroyed"
-					p.out.Warnings = append(p.out.Warnings, "the data is destroyed for good"+map[bool]string{true: ", and its snapshots with it", false: ""}[dev.Type == "DISK"]+"; confirm_name must be the VM's name")
+					p.out.Warnings = append(p.out.Warnings, "the data is destroyed for good"+map[bool]string{true: " (a zvol that has snapshots is not destroyed: TrueNAS refuses, and nothing is lost)", false: ""}[dev.Type == "DISK"]+"; confirm_name must be the VM's name")
 					if in.Confirm && in.ConfirmName != vm.Name {
 						return nil, &toolError{CodeConfirmNameNeeded, "to destroy the disk, call again with confirm_name set to the VM's exact name " + fmt.Sprintf("%q", Sanitize(vm.Name))}
 					}
 				}
 				p.out.Disks = []VMDiskPlan{dp}
 				if sz, err := m.w.ZvolSizes(ctx); err == nil && dev.Type == "DISK" {
-					p.out.Disks[0].SizeGiB = sz[strings.TrimPrefix(path.Clean(dev.Path), "/dev/zvol/")] >> 30
+					p.out.Disks[0].SizeGiB = sz[datasetOf(dev.Path)] >> 30
 				} else if dev.Type == "RAW" {
 					p.out.Disks[0].SizeGiB = dev.SizeGiB
 				}
@@ -933,7 +1111,16 @@ func (m *vmManage) createVM(ctx context.Context, req *sdk.CallToolRequest, in Cr
 			p.lock = append(p.lock, src.Name)
 			p.out.Action = "clone"
 			p.out.Changes = []VMChange{{"clone of", "", Sanitize(src.Name)}}
-			p.out.Warnings = []string{"the disks of " + Sanitize(src.Name) + " are copied too (TrueNAS clones their zvols); the new VM starts stopped"}
+			p.out.Warnings = []string{"the zvols of " + Sanitize(src.Name) + " are copied too (TrueNAS clones them); the new VM starts stopped"}
+			var raws []string
+			for _, d := range src.Devices {
+				if d.Type == "RAW" {
+					raws = append(raws, Sanitize(d.Path))
+				}
+			}
+			if len(raws) > 0 {
+				p.out.Warnings = append(p.out.Warnings, "disk image files (RAW) are NOT copied: the clone gets the device but the file is not duplicated ("+strings.Join(raws, ", ")+"); do not start both VMs on one file")
+			}
 			p.act = func(ctx context.Context, out *VMWriteOut) {
 				if err := m.w.VMClone(ctx, src.ID, in.Name); err != nil {
 					failWrite(out, err, nil)
@@ -979,12 +1166,16 @@ func (m *vmManage) createVM(ctx context.Context, req *sdk.CallToolRequest, in Cr
 				return nil, invalid("device %d: %s", i+1, terr.Message)
 			}
 			if b.path != "" {
+				p.lock = append(p.lock, diskLock(b.path))
 				if e := inUse(use, b.path, -1); e != nil {
 					return nil, &toolError{CodeInUse, fmt.Sprintf("device %d: %s", i+1, e.Message)}
 				} else if seen[b.path] {
 					return nil, &toolError{CodeInUse, fmt.Sprintf("device %d: %s is used twice in this request", i+1, Sanitize(b.path))}
 				}
 				seen[b.path] = true
+			}
+			if e := m.hostChecks(ctx, use, b, -1, &p.out); e != nil {
+				return nil, &toolError{e.Code, fmt.Sprintf("device %d: %s", i+1, e.Message)}
 			}
 			secrets = append(secrets, b.secrets...)
 			devs = append(devs, pending{d.Type, d.Order, b})
@@ -1009,11 +1200,15 @@ func (m *vmManage) createVM(ctx context.Context, req *sdk.CallToolRequest, in Cr
 				did, err := m.w.VMDeviceCreate(ctx, id, d.order, d.b.attrs)
 				if err != nil {
 					failWrite(out, err, secrets)
-					out.Steps = append(out.Steps, VMStep{step, StateFailed, out.Message})
+					out.Steps = append(out.Steps, VMStep{step, out.State, out.Message})
 					for j := i + 1; j < len(devs); j++ {
 						out.Steps = append(out.Steps, VMStep{fmt.Sprintf("device %d (%s)", j+1, devs[j].dtype), "SKIPPED", ""})
 					}
-					out.Message = "the VM was created but " + step + " failed; the VM was kept and nothing was rolled back, and the devices after it were not added: fix it with edit_vm_device or delete_vm. " + out.Message
+					verb := "failed"
+					if out.State == StateTimeout {
+						verb = "got no answer (it may or may not have been added: check list_vms)"
+					}
+					out.Message = "the VM was created but " + step + " " + verb + "; the VM was kept and nothing was rolled back, and the devices after it were not added: fix it with edit_vm_device or delete_vm. " + out.Message
 					return
 				}
 				out.Steps = append(out.Steps, VMStep{step, StateSuccess, fmt.Sprintf("device id %d", did)})
@@ -1042,6 +1237,7 @@ func (m *vmManage) deleteVM(ctx context.Context, req *sdk.CallToolRequest, in De
 	wait, cancel := context.WithTimeout(ctx, m.responseWait)
 	defer cancel()
 	out, err := m.drive(ctx, req, wait, "delete_vm", in.Confirm, func(ctx context.Context) (*vmPlan, *toolError) {
+		sizes, _ := m.w.ZvolSizes(ctx) // best effort, read BEFORE the state: TrueNAS powers off a VM that started meanwhile
 		vms, terr := m.readVMs(ctx, "delete_vm")
 		if terr != nil {
 			return nil, terr
@@ -1054,17 +1250,17 @@ func (m *vmManage) deleteVM(ctx context.Context, req *sdk.CallToolRequest, in De
 			return nil, &toolError{CodeWrongState, "a VM can only be deleted while it is stopped; it is " + Sanitize(vm.Status.State)}
 		}
 		p := &vmPlan{lock: lockNamesOf(vm.Name), out: VMWriteOut{VM: Sanitize(vm.Name), Action: "delete"}}
-		sizes, _ := m.w.ZvolSizes(ctx) // best effort
 		use := diskPathUse(vms)
 		for _, d := range vm.Devices {
 			if d.Type != "DISK" && d.Type != "RAW" {
 				continue
 			}
+			p.lock = append(p.lock, diskLock(d.Path))
 			dp := VMDiskPlan{Path: Sanitize(d.Path), Type: d.Type, Fate: "kept"}
 			if d.Type == "DISK" {
-				dp.SizeGiB = sizes[strings.TrimPrefix(path.Clean(d.Path), "/dev/zvol/")] >> 30
+				dp.SizeGiB = sizes[datasetOf(d.Path)] >> 30
 				if in.DeleteDisks {
-					if e := inUse(use, path.Clean(d.Path), d.ID); e != nil {
+					if e := inUse(use, canonPath(d.Path), d.ID); e != nil {
 						return nil, e
 					}
 					dp.Fate = "destroyed"
@@ -1083,6 +1279,9 @@ func (m *vmManage) deleteVM(ctx context.Context, req *sdk.CallToolRequest, in De
 		p.act = func(ctx context.Context, out *VMWriteOut) {
 			if err := m.w.VMDelete(ctx, vm.ID, in.DeleteDisks); err != nil {
 				failWrite(out, err, nil)
+				if in.DeleteDisks && len(p.out.Disks) > 1 && out.State == StateFailed {
+					out.Message += " (the VM has several zvols and TrueNAS destroys them one by one: some may already be gone; check list_vms and the NAS)"
+				}
 				return
 			}
 			out.State = StateSuccess
@@ -1109,8 +1308,8 @@ func (m *vmManage) convertVMDisk(ctx context.Context, req *sdk.CallToolRequest, 
 	defer cancel()
 	out, err := m.drive(ctx, req, wait, "convert_vm_disk", in.Confirm, func(ctx context.Context) (*vmPlan, *toolError) {
 		kind := func(what, p string) (string, bool, *toolError) {
-			if strings.HasPrefix(path.Clean(p), "/dev/zvol/") {
-				c, e := checkFSPath(what, p, "/dev/zvol/")
+			if strings.HasPrefix(path.Clean(p), zvolPrefix) {
+				c, e := checkFSPath(what, p, zvolPrefix)
 				return c, true, e
 			}
 			c, e := checkFSPath(what, p, "/mnt/")
@@ -1135,20 +1334,30 @@ func (m *vmManage) convertVMDisk(ctx context.Context, req *sdk.CallToolRequest, 
 		if e := inUse(use, dst, -1); e != nil {
 			return nil, e
 		}
-		p := &vmPlan{out: VMWriteOut{Action: "convert", Changes: []VMChange{{"convert", Sanitize(src), Sanitize(dst)}}}}
+		if dstZ { // a zvol destination is overwritten: it must be a free one
+			ch, err := m.w.VMChoices(ctx)
+			if err != nil {
+				return nil, &toolError{CodeNASError, "TrueNAS did not answer the VM choices query; try again later"}
+			}
+			if !zvolFree(ch.Disks, dst) {
+				return nil, &toolError{CodeInUse, Sanitize(dst) + " is not a free zvol: it does not exist, or something else on the NAS uses it; get_vm_options lists the free ones"}
+			}
+		}
+		// One conversion at a time: TrueNAS queues one behind a running one and
+		// answers the queued job's id for a third.
+		p := &vmPlan{lock: []string{"convert", diskLock(src), diskLock(dst)}, out: VMWriteOut{Action: "convert", Changes: []VMChange{{"convert", Sanitize(src), Sanitize(dst)}}}}
 		for _, u := range use[src] {
 			if u.State != "STOPPED" {
 				return nil, &toolError{CodeWrongState, fmt.Sprintf("%s belongs to VM %s, which is %s; stop it first", Sanitize(src), Sanitize(u.VM), Sanitize(u.State))}
 			}
 			p.lock = append(p.lock, u.VM)
 		}
-		p.lock = append(p.lock, "convert:"+dst) // two conversions into one destination never run together
-		p.out.Warnings = []string{"an existing destination is overwritten", "the conversion can take a long time; if it does not finish in time it carries on on the NAS (state RUNNING)"}
+		p.out.Warnings = []string{"an existing destination is overwritten", "the conversion can take a long time; if it does not finish in time it carries on on the NAS (state RUNNING) and the VMs involved stay locked until it ends"}
 		p.act = func(ctx context.Context, out *VMWriteOut) {
 			started := time.Now()
 			id, err := m.w.VMConvert(ctx, src, dst)
-			wctx, cancel := context.WithTimeout(ctx, m.timeout)
-			defer cancel()
+			// No deadline: the locks are held until the job is final, and a
+			// dropped link is waited out (the job runs on in TrueNAS).
 			var job truenas.Job
 			var werr error
 			switch {
@@ -1156,25 +1365,40 @@ func (m *vmManage) convertVMDisk(ctx context.Context, req *sdk.CallToolRequest, 
 				failWrite(out, err, nil)
 				return
 			case err != nil:
-				job, werr = m.w.FindConvertJob(wctx, src, started, m.poll)
+				job, werr = m.w.FindConvertJob(ctx, src, started, m.poll)
 			default:
-				job, werr = m.w.WaitJob(wctx, id, m.poll)
+				job, werr = m.w.WaitJob(ctx, id, m.poll)
 			}
 			switch {
 			case werr != nil:
-				out.State, out.Message = StateTimeout, "no result within the limit; the job may still run on the NAS: check list_jobs"
-			case job.State == "SUCCESS":
-				out.State = StateSuccess
-			default:
+				out.State, out.Message = StateTimeout, "no result; the job may still run on the NAS: check list_jobs"
+			case job.State != "SUCCESS":
 				out.State, out.Error, out.Message = StateFailed, CodeNASError, "the TrueNAS job ended in state "+Sanitize(job.State)
 				if job.Error != nil {
 					out.Message = Sanitize(*job.Error)
 				}
+			case !convertJobMatches(job, src, dst):
+				out.State, out.Error = StateFailed, CodeNASError
+				out.Message = "the conversion did not run: TrueNAS answered with a finished job for a different source or destination (its convert queue was full); nothing was converted, do not delete the source"
+			default:
+				out.State = StateSuccess
 			}
 		}
 		return p, nil
 	})
 	return nil, out, err
+}
+
+// convertJobMatches checks a finished convert job against the request.
+func convertJobMatches(j truenas.Job, src, dst string) bool {
+	if len(j.Arguments) == 0 {
+		return false
+	}
+	var a struct{ Source, Destination string }
+	if json.Unmarshal(j.Arguments[0], &a) != nil {
+		return false
+	}
+	return canonPath(a.Source) == src && canonPath(a.Destination) == dst
 }
 
 // ---------- registration ----------
@@ -1186,7 +1410,7 @@ func (m *vmManage) register(s *sdk.Server) {
 		Annotations: &sdk.ToolAnnotations{Title: "VM choices", ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &[]bool{false}[0]}}, m.getVMOptions)
 	sdk.AddTool(s, &sdk.Tool{Name: "edit_vm", Title: "Change a VM", Description: "Change a VM's settings (CPU, memory, name, autostart ...). Applies at the next start. Rename needs the VM stopped. " + manageTail,
 		Annotations: destructive("Change a VM")}, m.editVM)
-	sdk.AddTool(s, &sdk.Tool{Name: "edit_vm_device", Title: "Add, change or remove a VM device", Description: "Add, update or remove a VM device (DISK, RAW, CDROM, NIC, DISPLAY, PCI, USB). Remove needs the VM stopped and keeps the disk's data unless delete_storage, which destroys it with its snapshots and needs confirm_name. A disk used by another VM is refused (in_use). " + manageTail,
+	sdk.AddTool(s, &sdk.Tool{Name: "edit_vm_device", Title: "Add, change or remove a VM device", Description: "Add, update or remove a VM device (DISK, RAW, CDROM, NIC, DISPLAY, PCI, USB). Remove needs the VM stopped and keeps the disk's data unless delete_storage, which destroys it (a zvol with snapshots is refused) and needs confirm_name. A disk used by another VM is refused (in_use). " + manageTail,
 		Annotations: destructive("Edit a VM device")}, m.editVMDevice)
 	sdk.AddTool(s, &sdk.Tool{Name: "create_vm", Title: "Create or clone a VM", Description: "Create a VM with its devices, or clone one (clone_from; copies its disks). If a device fails the VM is kept, nothing is rolled back. " + manageTail,
 		Annotations: destructive("Create or clone a VM")}, m.createVM)
