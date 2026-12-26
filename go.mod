@@ -6,7 +6,7 @@ toolchain go1.27.5
 
 require (
 	github.com/boombuler/barcode v1.1.1
-	github.com/coder/websocket v1.8.16
+	github.com/coder/websocket v1.8.17
 	github.com/fxamacker/cbor/v2 v2.10.0
 	github.com/go-webauthn/webauthn v0.18.2
 	github.com/modelcontextprotocol/go-sdk v1.9.1
