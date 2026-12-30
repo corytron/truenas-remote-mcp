@@ -25,6 +25,9 @@ const (
 	MaxBatchWait = 50 * time.Second
 	// progressWait bounds the read of TrueNAS's progress texts.
 	progressWait = 5 * time.Second
+	// progressReadLimit ends that read in the background when the link to
+	// TrueNAS stays down.
+	progressReadLimit = 30 * time.Second
 )
 
 // CodeUnknownBatch: no such batch for this client.
@@ -197,13 +200,18 @@ type GetUpdateBatchOut struct {
 const updateBatchDescription = "Progress of a confirmed update_app batch: every app's state, totals, and the app updating now with TrueNAS's progress. " +
 	"Pass wait_s 50 and repeat until finished is true. RUNNING and QUEUED are not failures. " + untrustedShort
 
+// batchWait is wait_s within 0..MaxBatchWait.
+func batchWait(s int) time.Duration {
+	return time.Duration(min(max(s, 0), int(MaxBatchWait/time.Second))) * time.Second
+}
+
 func (u *updater) getUpdateBatch(ctx context.Context, req *sdk.CallToolRequest, in GetUpdateBatchIn) (*sdk.CallToolResult, GetUpdateBatchOut, error) {
 	b := u.batches.find(clientOf(req), in.BatchID)
 	if b == nil {
 		return nil, GetUpdateBatchOut{}, &toolError{CodeUnknownBatch,
-			"no such update batch for this connection (only recent ones are kept, and a restart of this server forgets them); list_jobs shows the TrueNAS jobs, list_app_updates what is still out of date"}
+			"no such update batch for this client (only recent ones are kept, and a restart of this server forgets them); list_jobs shows the TrueNAS jobs, list_app_updates what is still out of date"}
 	}
-	if wait := min(time.Duration(max(in.WaitS, 0))*time.Second, MaxBatchWait); wait > 0 {
+	if wait := batchWait(in.WaitS); wait > 0 {
 		t := time.NewTimer(wait)
 		defer t.Stop()
 		select {
@@ -254,7 +262,9 @@ func (u *updater) progress(ctx context.Context, b *updateBatch) map[int64]truena
 	}
 	ch := make(chan map[int64]truenas.JobInfo, 1)
 	go func() {
-		js, err := u.u.JobsByID(context.WithoutCancel(ctx), ids)
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), progressReadLimit)
+		defer cancel()
+		js, err := u.u.JobsByID(rctx, ids)
 		if err != nil {
 			u.log.Warn("get_update_batch: core.get_jobs failed", "err", err)
 		}

@@ -40,7 +40,7 @@ type Options struct {
 
 	// Updater turns on update_app (D27); nil means the tool is not listed.
 	Updater Updater
-	// UpdateTimeout bounds the wait for an update job (default 15 min).
+	// UpdateTimeout bounds the wait for an update job (default 25 min).
 	// UpdateWait is how long a confirmed update_app waits for its batch
 	// (default 20 s, D38). ResponseWait is how long control_app and the VM
 	// tools wait before returning RUNNING (default 80 s). JobPoll is the job
@@ -193,17 +193,7 @@ func NewServer(o Options) *sdk.Server {
 	t.registerHealth(s, ro)
 	locks := newAppLocks() // update_app and control_app: one job per app
 	if o.Updater != nil {
-		u := &updater{locks: locks, sem: make(chan struct{}, concurrency(o.UpdateConcurrency, DefaultUpdateConcurrency)), u: o.Updater, src: o.Source, log: o.Log, timeout: o.UpdateTimeout, wait: o.UpdateWait, poll: o.JobPoll}
-		if u.timeout <= 0 {
-			u.timeout = DefaultUpdateTimeout
-		}
-		if u.wait <= 0 {
-			u.wait = DefaultUpdateWait
-		}
-		if u.poll <= 0 {
-			u.poll = DefaultJobPoll
-		}
-		u.register(s)
+		newUpdater(o, locks).register(s)
 	}
 	if o.Control != nil {
 		c := &controlTool{c: o.Control, log: o.Log, selfApp: o.SelfApp, locks: locks, sem: make(chan struct{}, concurrency(o.ControlConcurrency, DefaultControlConcurrency)),
@@ -259,6 +249,22 @@ func NewServer(o Options) *sdk.Server {
 		sl.register(s)
 	}
 	return s
+}
+
+// newUpdater is update_app with o's settings, or their defaults.
+func newUpdater(o Options, locks *appLocks) *updater {
+	u := &updater{locks: locks, sem: make(chan struct{}, concurrency(o.UpdateConcurrency, DefaultUpdateConcurrency)),
+		u: o.Updater, src: o.Source, log: o.Log, timeout: o.UpdateTimeout, wait: o.UpdateWait, poll: o.JobPoll}
+	if u.timeout <= 0 {
+		u.timeout = DefaultUpdateTimeout
+	}
+	if u.wait <= 0 {
+		u.wait = DefaultUpdateWait
+	}
+	if u.poll <= 0 {
+		u.poll = DefaultJobPoll
+	}
+	return u
 }
 
 // concurrency is n within 1..MaxConcurrency, or def when unset.

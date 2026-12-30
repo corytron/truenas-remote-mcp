@@ -4,11 +4,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"log/slog"
+	"math"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/corytron/truenas-remote-mcp/internal/oauth"
+	"github.com/corytron/truenas-remote-mcp/internal/truenas"
 )
 
 func batchOf(t *testing.T, m map[string]any) (id string, totals map[string]any) {
@@ -216,5 +219,71 @@ func TestUpdateBatchesBounded(t *testing.T) {
 	}
 	if len(s.list) != keptBatches || s.find("c", going.id) != going || s.find("c", first.id) != nil || s.find("c", "") != last {
 		t.Fatalf("wrong batches kept (%d)", len(s.list))
+	}
+}
+
+// The shipped defaults (design §5): the job wait outlasts TrueNAS's own
+// 20-minute compose limit, and a confirmed call answers after 20 s.
+func TestUpdaterDefaults(t *testing.T) {
+	u := newUpdater(Options{}, newAppLocks())
+	if u.timeout != 25*time.Minute || u.wait != 20*time.Second || cap(u.sem) != 1 {
+		t.Fatalf("timeout %v, wait %v, at once %d", u.timeout, u.wait, cap(u.sem))
+	}
+}
+
+func TestBatchWaitCap(t *testing.T) {
+	for in, want := range map[int]time.Duration{-1: 0, 0: 0, 7: 7 * time.Second, 50: 50 * time.Second, 51: 50 * time.Second, math.MaxInt: 50 * time.Second} {
+		if got := batchWait(in); got != want {
+			t.Errorf("wait_s %d: %v, want %v", in, got, want)
+		}
+	}
+	if batchWait(math.MaxInt)+progressWait >= ToolDeadline {
+		t.Errorf("the longest wait does not fit the tool deadline of %v", ToolDeadline)
+	}
+}
+
+// At concurrency 1 the second app does not start while the first one's job
+// still runs, short of the timeout.
+func TestUpdateOneAtATimeHoldsSlot(t *testing.T) {
+	r, s := updateRig(t, func(o *Options) {
+		o.UpdateConcurrency, o.UpdateWait, o.UpdateTimeout = 1, 50*time.Millisecond, time.Minute
+	})
+	s.SetJobOutcome("RUNNING", "")
+	cs := r.session(t)
+	call(t, cs, "update_app", map[string]any{"names": []string{"nextcloud", "immich"}, "confirm": true})
+	m := structured(t, call(t, cs, "get_update_batch", map[string]any{"wait_s": 1}))
+	_, tot := batchOf(t, m)
+	wantTotals(t, tot, 0, 1, 1, 0, 0, 0)
+	if w := s.Writes(); m["finished"] != false || len(w) != 1 || string(w[0].Params[0]) != `"nextcloud"` {
+		t.Fatalf("batch %v, writes %+v", m, w)
+	}
+}
+
+// deadlineUpdater records whether the progress read is bounded.
+type deadlineUpdater struct {
+	Updater
+	left chan time.Duration
+}
+
+func (d deadlineUpdater) JobsByID(ctx context.Context, _ []int64) ([]truenas.JobInfo, error) {
+	dl, ok := ctx.Deadline()
+	if !ok {
+		d.left <- -1
+	} else {
+		d.left <- time.Until(dl)
+	}
+	return nil, ctx.Err()
+}
+
+// The progress read outlives the request, but not without bound.
+func TestUpdateBatchProgressReadBounded(t *testing.T) {
+	d := deadlineUpdater{left: make(chan time.Duration, 1)}
+	u := newUpdater(Options{Updater: d, Log: slog.New(slog.DiscardHandler)}, newAppLocks())
+	b := newUpdateBatch("c", []UpdateResult{{Name: "app-a"}}, []bool{true})
+	b.running(0)
+	b.job(0, 1)
+	u.progress(context.Background(), b)
+	if left := <-d.left; left <= 0 || left > progressReadLimit {
+		t.Fatalf("deadline in %v", left)
 	}
 }

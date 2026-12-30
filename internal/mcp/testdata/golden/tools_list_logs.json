@@ -2011,7 +2011,7 @@
                 "type": "string"
               },
               "state": {
-                "description": "SUCCESS, FAILED, TIMEOUT (no result within the limit), RUNNING (updating now) or QUEUED (waiting for a free slot; it starts by itself). RUNNING and QUEUED are not failures: follow them with get_update_batch",
+                "description": "SUCCESS, FAILED, TIMEOUT (no result in time; the job may still run, see list_jobs), RUNNING (updating now) or QUEUED (waiting for a free slot; it starts by itself). RUNNING and QUEUED are not failures: follow them with get_update_batch",
                 "type": "string"
               },
               "summary": {
@@ -2783,7 +2783,7 @@
                 "type": "string"
               },
               "state": {
-                "description": "SUCCESS, FAILED, TIMEOUT (no result within the limit), RUNNING (updating now) or QUEUED (waiting for a free slot; it starts by itself). RUNNING and QUEUED are not failures: follow them with get_update_batch",
+                "description": "SUCCESS, FAILED, TIMEOUT (no result in time; the job may still run, see list_jobs), RUNNING (updating now) or QUEUED (waiting for a free slot; it starts by itself). RUNNING and QUEUED are not failures: follow them with get_update_batch",
                 "type": "string"
               },
               "summary": {
