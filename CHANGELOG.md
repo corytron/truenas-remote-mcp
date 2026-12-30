@@ -9,6 +9,8 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ## Unreleased
 
+## 1.0 beta 17 (2026-12-30)
+
 ### Added
 - `get_update_batch` shows how a set of app updates is going: every app with its state, totals, and the app updating now with TrueNAS's own percent and progress text. It can wait up to 50 s and answers as soon as the last app is done. Nothing to configure; it comes with app updates. Reconnect the connector in claude.ai if the new tool does not show up (#145).
 
