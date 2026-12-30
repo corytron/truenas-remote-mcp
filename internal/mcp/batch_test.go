@@ -153,7 +153,7 @@ func TestControlAppBatchParallelUnderCap(t *testing.T) {
 // apps with no slot QUEUED, and all of them finish in the background and free
 // their locks.
 func TestBatchDeadlineRunningAndQueued(t *testing.T) {
-	r, s := controlRig(t, "", func(o *Options) { o.UpdateConcurrency, o.ResponseWait = 2, 150*time.Millisecond })
+	r, s := controlRig(t, "", func(o *Options) { o.UpdateConcurrency, o.UpdateWait = 2, 150*time.Millisecond })
 	names := seedImageApps(s, 4)
 	s.SetJobDuration(500 * time.Millisecond)
 	cs := r.session(t)

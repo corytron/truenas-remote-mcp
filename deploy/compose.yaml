@@ -51,7 +51,7 @@ services:
       # "true" turns on edit_vm, edit_vm_device, create_vm, delete_vm, convert_vm_disk and get_vm_options; needs VM_DEVICE_WRITE
       TRUENAS_MCP_ENABLE_VM_MANAGE: ${TRUENAS_MCP_ENABLE_VM_MANAGE:-false}
       # How many apps update at once, and how many start/stop/redeploy at once (1-16; D33).
-      TRUENAS_MCP_UPDATE_CONCURRENCY: ${TRUENAS_MCP_UPDATE_CONCURRENCY:-3}
+      TRUENAS_MCP_UPDATE_CONCURRENCY: ${TRUENAS_MCP_UPDATE_CONCURRENCY:-1}
       TRUENAS_MCP_CONTROL_CONCURRENCY: ${TRUENAS_MCP_CONTROL_CONCURRENCY:-8}
     volumes:
       - ${TRUENAS_MCP_DATA_PATH}:/data

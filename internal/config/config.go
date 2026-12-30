@@ -45,7 +45,7 @@ const (
 	EnvVMManage       = "TRUENAS_MCP_ENABLE_VM_MANAGE"     // "true" turns on the VM management tools (design §5, D37); default off
 	EnvSystemLogs     = "TRUENAS_MCP_ENABLE_SYSTEM_LOGS"   // "true" turns on get_system_logs (design §5, D36); default off
 	EnvHostLogDir     = "TRUENAS_MCP_HOST_LOG_DIR"         // read-only mount of the NAS's /var/log; default /host/log (D36)
-	EnvUpdateConc     = "TRUENAS_MCP_UPDATE_CONCURRENCY"   // 1-16, default 3: apps updated at once (design §7, D33)
+	EnvUpdateConc     = "TRUENAS_MCP_UPDATE_CONCURRENCY"   // 1-16, default 1: apps updated at once (design §7, D33)
 	EnvControlConc    = "TRUENAS_MCP_CONTROL_CONCURRENCY"  // 1-16, default 8: apps started, stopped or redeployed at once (D33)
 	EnvSelfApp        = "TRUENAS_MCP_SELF_APP"             // optional: this server's own app name; get_app_logs refuses it (D32)
 )
@@ -185,7 +185,7 @@ func Load(args []string, getenv func(string) string, readFile func(string) ([]by
 	c.TZ = strings.TrimSpace(getenv("TZ"))
 	c.SelfApp = strings.TrimSpace(getenv(EnvSelfApp))
 	var cerr error
-	if c.UpdateConcurrency, cerr = concurrency(getenv, EnvUpdateConc, 3); cerr != nil {
+	if c.UpdateConcurrency, cerr = concurrency(getenv, EnvUpdateConc, 1); cerr != nil {
 		return c, cerr
 	}
 	if c.ControlConcurrency, cerr = concurrency(getenv, EnvControlConc, 8); cerr != nil {

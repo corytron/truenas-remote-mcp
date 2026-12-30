@@ -42,7 +42,7 @@ func updateRig(t *testing.T, mod func(*Options)) (*rig, *fake.Server) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	r := newRig(t, c, newStore(t), func(o *Options) {
-		o.Updater, o.JobPoll, o.ResponseWait, o.UpdateTimeout = c, 10*time.Millisecond, 5*time.Second, 5*time.Second
+		o.Updater, o.JobPoll, o.ResponseWait, o.UpdateWait, o.UpdateTimeout = c, 10*time.Millisecond, 5*time.Second, 5*time.Second, 5*time.Second
 		if mod != nil {
 			mod(o)
 		}
@@ -147,7 +147,14 @@ func TestUpdateAppRefusesUnknownOrCurrent(t *testing.T) {
 func TestUpdateAppPreviewThenConfirm(t *testing.T) {
 	r, s := updateRig(t, nil)
 	cs := r.session(t)
-	top := structured(t, call(t, cs, "update_app", map[string]any{"name": "nextcloud"}))
+	quick := structured(t, call(t, cs, "update_app", map[string]any{"name": "nextcloud"}))
+	if q := quick["results"].([]any)[0].(map[string]any); q["from"] != "1.0.0" || q["to"] != "1.1.0" || q["summary"] != nil || quick["batch_id"] != nil || quick["finished"] != nil {
+		t.Fatalf("quick preview: %v", quick)
+	}
+	if n := s.CallCount("app.upgrade_summary"); n != 0 {
+		t.Fatalf("quick preview made %d summary calls", n)
+	}
+	top := structured(t, call(t, cs, "update_app", map[string]any{"name": "nextcloud", "changelog": true}))
 	p, _ := top["results"].([]any)[0].(map[string]any)
 	if top["confirmed"] != false || top["count"] != float64(1) {
 		t.Fatalf("top: %v", top)
@@ -160,9 +167,13 @@ func TestUpdateAppPreviewThenConfirm(t *testing.T) {
 	if len(s.Writes()) != 0 {
 		t.Fatal("preview wrote")
 	}
-	out := firstOf(t, call(t, cs, "update_app", map[string]any{"name": "nextcloud", "confirm": true}))
-	if out["state"] != StateSuccess || out["to"] != "1.1.0" {
+	before := s.CallCount("app.upgrade_summary")
+	out := firstOf(t, call(t, cs, "update_app", map[string]any{"name": "nextcloud", "confirm": true, "changelog": true}))
+	if out["state"] != StateSuccess || out["to"] != "1.1.0" || out["summary"] != nil {
 		t.Fatalf("confirm: %v", out)
+	}
+	if n := s.CallCount("app.upgrade_summary"); before != 1 || n != before {
+		t.Fatalf("summary calls: %d before the confirmed call, %d after", before, n)
 	}
 	w := s.Writes()
 	if len(w) != 1 || w[0].Method != "app.upgrade" || string(w[0].Params[0]) != `"nextcloud"` || string(w[0].Params[1]) != `{"app_version":"1.1.0"}` {
@@ -207,7 +218,7 @@ func TestUpdateAppTimeout(t *testing.T) {
 }
 
 func TestUpdateAppBusy(t *testing.T) {
-	r, s := updateRig(t, func(o *Options) { o.UpdateTimeout, o.ResponseWait = 400*time.Millisecond, 50*time.Millisecond })
+	r, s := updateRig(t, func(o *Options) { o.UpdateTimeout, o.UpdateWait = 400*time.Millisecond, 50*time.Millisecond })
 	s.SetJobOutcome("RUNNING", "")
 	cs := r.session(t)
 	out := firstOf(t, call(t, cs, "update_app", map[string]any{"name": "nextcloud", "confirm": true}))
@@ -232,7 +243,7 @@ func TestUpdateAppBusy(t *testing.T) {
 // A lost reply to the start (the job may be running): the lock is kept, the
 // call answers RUNNING by its deadline, and the job is found by method and app.
 func TestUpdateAppLostStartReply(t *testing.T) {
-	r, s := controlRig(t, "", func(o *Options) { o.ResponseWait = 300 * time.Millisecond })
+	r, s := controlRig(t, "", func(o *Options) { o.UpdateWait = 300 * time.Millisecond })
 	s.SetDropWriteReply(true) // the client's 2 s request timeout fires
 	cs := r.session(t)
 	out := firstOf(t, call(t, cs, "update_app", map[string]any{"name": "nextcloud", "confirm": true}))
@@ -288,9 +299,9 @@ func TestUpdateAppRefusedByNAS(t *testing.T) {
 
 // The reply deadline counts from the start of the call, including slow reads.
 func TestUpdateAppDeadlineFromStart(t *testing.T) {
-	r, s := updateRig(t, func(o *Options) { o.ResponseWait = 300 * time.Millisecond })
+	r, s := updateRig(t, func(o *Options) { o.UpdateWait = 300 * time.Millisecond })
 	s.SetJobOutcome("RUNNING", "")
-	s.SetLatency(120 * time.Millisecond) // app.query + summary + start each take 120 ms
+	s.SetLatency(120 * time.Millisecond) // app.query and the start each take 120 ms
 	start := time.Now()
 	out := firstOf(t, call(t, r.session(t), "update_app", map[string]any{"name": "nextcloud", "confirm": true}))
 	if el := time.Since(start); out["state"] != StateRunning || el > 450*time.Millisecond {

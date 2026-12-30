@@ -164,6 +164,9 @@ type Server struct {
 	jobSubs      int  // core.get_jobs subscriptions made
 	noJobEvents  bool // SetJobEvents(false): the fake never pushes job events
 
+	calls       map[string]int // authorized calls per method
+	jobProgress map[string]any // SetJobProgress; nil: none
+
 	jobs     map[int64]map[string]any
 	jobState string // final state of the next jobs: SUCCESS (default), FAILED or RUNNING (never ends)
 	jobErr   string
@@ -207,6 +210,7 @@ func New(opts Options) *Server {
 		alerts: map[string]map[string]any{},
 		apps:   map[string]map[string]any{},
 		jobs:   map[int64]map[string]any{},
+		calls:  map[string]int{},
 		jobEnd: map[int64]time.Time{},
 		cert:   selfSigned(),
 	}
@@ -535,6 +539,44 @@ func (s *Server) inFlightLocked() int {
 // SetDropWriteReply makes write calls start their job but never answer.
 func (s *Server) SetDropWriteReply(v bool) { s.mu.Lock(); s.dropWriteReply = v; s.mu.Unlock() }
 
+// ClearLatestVersion leaves the app's update pending with latest_version null,
+// as TrueNAS reports it for some apps.
+func (s *Server) ClearLatestVersion(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.apps[name]["latest_version"] = nil
+}
+
+// SetJobProgress sets the progress every job now reports.
+func (s *Server) SetJobProgress(percent float64, text string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.jobProgress = map[string]any{"percent": percent, "description": text}
+}
+
+// CallCount is how many authorized calls of method were received.
+func (s *Server) CallCount(method string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls[method]
+}
+
+// idMatches applies a core.get_jobs filter on id: ["id", "=", n] or
+// ["id", "in", [n, ...]].
+func idMatches(f []any, id int64) bool {
+	if f[1] == "in" {
+		l, _ := f[2].([]any)
+		for _, v := range l {
+			if n, ok := v.(float64); ok && int64(n) == id {
+				return true
+			}
+		}
+		return false
+	}
+	n, ok := f[2].(float64)
+	return ok && int64(n) == id
+}
+
 // SetHideJobs makes core.get_jobs return no jobs (a job that vanished).
 func (s *Server) SetHideJobs(v bool) { s.mu.Lock(); s.hideJobs = v; s.mu.Unlock() }
 
@@ -821,6 +863,7 @@ func (s *Server) dispatch(c *conn, method string, params []json.RawMessage) (any
 		s.denied = append(s.denied, method)
 		return nil, rpcErr(-32001, "Not authorized", "EACCES")
 	}
+	s.calls[method]++
 	if v, ok := healthReply(method, params); ok {
 		return v, nil
 	}
@@ -878,7 +921,7 @@ func (s *Server) dispatch(c *conn, method string, params []json.RawMessage) (any
 		}
 		for id, j := range s.jobs {
 			if len(filters) == 1 && len(filters[0]) == 3 && filters[0][0] == "id" {
-				if n, ok := filters[0][2].(float64); !ok || int64(n) != id {
+				if !idMatches(filters[0], id) {
 					continue
 				}
 			}
@@ -889,6 +932,9 @@ func (s *Server) dispatch(c *conn, method string, params []json.RawMessage) (any
 				continue
 			}
 			c := cloneMap(j)
+			if s.jobProgress != nil {
+				c["progress"] = s.jobProgress
+			}
 			if fin, ok := c["_final"]; ok {
 				if now := time.Now(); !now.Before(s.jobEnd[id]) {
 					c["state"], c["error"] = fin, c["_error"]

@@ -9,6 +9,15 @@ from the entry that matches its tag (`tools/changelog`, design §9.3).
 
 ## Unreleased
 
+### Added
+- `get_update_batch` shows how a set of app updates is going: every app with its state, totals, and the app updating now with TrueNAS's own percent and progress text. It can wait up to 50 s and answers as soon as the last app is done. Nothing to configure; it comes with app updates. Reconnect the connector in claude.ai if the new tool does not show up (#145).
+
+### Changed
+- Apps now update one at a time by default; it was three at a time. Parallel updates were slower per app, and one with a large image download failed on TrueNAS's 20-minute limit. The TrueNAS UI also updates one at a time. The server now waits up to 25 minutes for each update instead of 15, longer than that limit, so a slow one is not reported as `TIMEOUT` while the next starts beside it. To get the old behaviour back set `TRUENAS_MCP_UPDATE_CONCURRENCY` to `3`. If your app's settings already have this variable (the older install examples set it to `3`), your value still counts: set it to `1` to get the new default (#145).
+- App updates start at once. A confirmed `update_app` no longer fetches every app's changelog first (about 20 s for 18 apps on a busy NAS), and it answers after at most about 20 s, instead of 80 s, with a `batch_id` to follow. The updates go on in the background as before (#145).
+- The `update_app` preview is quick: it shows installed and new versions. Ask for the changelogs to get them too (`changelog: true`) (#145).
+- `update_app` now says plainly that `RUNNING` and `QUEUED` are not failures, and how many apps really update at once: one at a time, or up to the number you set in `TRUENAS_MCP_UPDATE_CONCURRENCY` (#145).
+
 ## 1.0 beta 16 (2026-12-23)
 
 Virtual machines: see why one stopped, and manage them. Four diagnosis tools (VMs, system logs, jobs, load), and VM control and hardware changes behind two new settings that are off by default. Upgrading alone turns nothing on: the new roles, settings and log mount are in the install guide.
