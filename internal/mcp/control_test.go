@@ -197,7 +197,8 @@ func TestControlAppJobFailedAndRefused(t *testing.T) {
 // and other apps carry on.
 func TestControlAppSharesLockWithUpdate(t *testing.T) {
 	r, s := controlRig(t, "", func(o *Options) {
-		o.UpdateTimeout, o.ControlTimeout, o.ResponseWait = 400*time.Millisecond, 400*time.Millisecond, 50*time.Millisecond
+		o.UpdateTimeout, o.ControlTimeout = 400*time.Millisecond, 400*time.Millisecond
+		o.ResponseWait, o.UpdateWait = 50*time.Millisecond, 50*time.Millisecond
 	})
 	s.SetJobOutcome("RUNNING", "")
 	cs := r.session(t)

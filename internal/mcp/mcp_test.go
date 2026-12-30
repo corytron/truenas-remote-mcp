@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -727,6 +728,9 @@ func TestNoMapSchemas(t *testing.T) {
 				walk(fmt.Sprintf("%s[%d]", path, i), c)
 			}
 		}
+	}
+	if !slices.ContainsFunc(res.Tools, func(tl *sdk.Tool) bool { return tl.Name == "get_update_batch" }) {
+		t.Error("get_update_batch is not in the list checked here")
 	}
 	for _, tl := range res.Tools {
 		for name, s := range map[string]any{"input": tl.InputSchema, "output": tl.OutputSchema} {

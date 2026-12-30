@@ -41,9 +41,11 @@ type Options struct {
 	// Updater turns on update_app (D27); nil means the tool is not listed.
 	Updater Updater
 	// UpdateTimeout bounds the wait for an update job (default 15 min).
-	// ResponseWait is how long a call waits before returning RUNNING
-	// (default 80 s). JobPoll is the job polling interval (default 3 s).
-	UpdateTimeout, ResponseWait, JobPoll time.Duration
+	// UpdateWait is how long a confirmed update_app waits for its batch
+	// (default 20 s, D38). ResponseWait is how long control_app and the VM
+	// tools wait before returning RUNNING (default 80 s). JobPoll is the job
+	// polling interval (default 5 s).
+	UpdateTimeout, UpdateWait, ResponseWait, JobPoll time.Duration
 	// Logs turns on get_app_logs (D32); nil means the tool is not listed.
 	// SelfApp is the server's own app name, which it refuses. LogQuiet and
 	// LogTotal are the collection limits (default 2 s and 10 s).
@@ -57,7 +59,7 @@ type Options struct {
 	Control        Controller
 	ControlTimeout time.Duration
 	// UpdateConcurrency and ControlConcurrency cap the apps updated, and the
-	// apps started, stopped or redeployed, at once (D33; defaults 3 and 8).
+	// apps started, stopped or redeployed, at once (D33; defaults 1 and 8).
 	// Apps share per-app locks across both tools.
 	UpdateConcurrency, ControlConcurrency int
 	// VMControl turns on control_vm and VMManage the VM management tools
@@ -127,7 +129,7 @@ func Handler(o Options) (http.Handler, error) {
 }
 
 // NewServer builds the SDK server with the three read tools registered, and
-// update_app when o.Updater is set.
+// update_app and get_update_batch when o.Updater is set.
 func NewServer(o Options) *sdk.Server {
 	if o.PageSize <= 0 {
 		o.PageSize = DefaultPageSize
@@ -141,7 +143,7 @@ func NewServer(o Options) *sdk.Server {
 	}
 	instr := "View of one TrueNAS SCALE system: alerts, app updates, a change feed, and pool, disk, snapshot, system and app health. For a general question (what is going on, anything wrong) start with get_overview, then use the detailed tools. "
 	if o.Updater != nil {
-		instr += "update_app can update an app, only when the user asked for it (preview first). "
+		instr += "update_app can update apps, only when the user asked for it (preview first); get_update_batch follows a confirmed batch. "
 	}
 	if o.Control != nil {
 		instr += "control_app can start, stop or redeploy an app, only when the user asked for it (preview first). "
@@ -191,12 +193,12 @@ func NewServer(o Options) *sdk.Server {
 	t.registerHealth(s, ro)
 	locks := newAppLocks() // update_app and control_app: one job per app
 	if o.Updater != nil {
-		u := &updater{locks: locks, sem: make(chan struct{}, concurrency(o.UpdateConcurrency, DefaultUpdateConcurrency)), u: o.Updater, src: o.Source, log: o.Log, timeout: o.UpdateTimeout, responseWait: o.ResponseWait, poll: o.JobPoll}
+		u := &updater{locks: locks, sem: make(chan struct{}, concurrency(o.UpdateConcurrency, DefaultUpdateConcurrency)), u: o.Updater, src: o.Source, log: o.Log, timeout: o.UpdateTimeout, wait: o.UpdateWait, poll: o.JobPoll}
 		if u.timeout <= 0 {
 			u.timeout = DefaultUpdateTimeout
 		}
-		if u.responseWait <= 0 {
-			u.responseWait = DefaultResponseWait
+		if u.wait <= 0 {
+			u.wait = DefaultUpdateWait
 		}
 		if u.poll <= 0 {
 			u.poll = DefaultJobPoll

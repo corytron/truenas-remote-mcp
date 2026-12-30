@@ -13,9 +13,9 @@ import (
 // MaxBatch is the most apps one call takes.
 const MaxBatch = 25
 
-// Default and allowed concurrency (design §7, D33).
+// Default and allowed concurrency (design §7, D33; updates 1 since #145).
 const (
-	DefaultUpdateConcurrency  = 3
+	DefaultUpdateConcurrency  = 1
 	DefaultControlConcurrency = 8
 	MaxConcurrency            = 16
 )
@@ -86,19 +86,15 @@ type batchJob[R any] struct {
 	done       chan R
 }
 
-// runBatch starts every job whose app lock it can take, at most cap(sem) at
-// a time, and returns one result per job in order. It waits until every job
-// is done or wait is over (ctx done); jobs still going are reported RUNNING,
-// or QUEUED if they never got a slot, and carry on in the background,
-// holding their locks, independent of ctx.
-func runBatch[R any](ctx, wait context.Context, locks *appLocks, sem chan struct{}, jobs []*batchJob[R]) []R {
-	results := make([]R, len(jobs))
+// startBatch starts every job whose app lock it can take, at most cap(sem) at
+// a time, in the background and independent of ctx's end, and reports which
+// ones it took. Each holds its lock until it is done.
+func startBatch[R any](ctx context.Context, locks *appLocks, sem chan struct{}, jobs []*batchJob[R]) []bool {
 	live := make([]bool, len(jobs))
 	bg := context.WithoutCancel(ctx)
 	var queue []*batchJob[R]
 	for i, j := range jobs {
 		if !locks.tryLock(j.app) {
-			results[i] = j.busy
 			continue
 		}
 		live[i] = true
@@ -118,8 +114,18 @@ func runBatch[R any](ctx, wait context.Context, locks *appLocks, sem chan struct
 			}()
 		}
 	}()
+	return live
+}
+
+// runBatch is startBatch plus the wait: it returns one result per job in
+// order, when every job is done or wait is over (ctx done). Jobs still going
+// are reported RUNNING, or QUEUED if they never got a slot, and carry on.
+func runBatch[R any](ctx, wait context.Context, locks *appLocks, sem chan struct{}, jobs []*batchJob[R]) []R {
+	results := make([]R, len(jobs))
+	live := startBatch(ctx, locks, sem, jobs)
 	for i, j := range jobs {
 		if !live[i] {
+			results[i] = j.busy
 			continue
 		}
 		select {

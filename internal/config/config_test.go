@@ -305,11 +305,11 @@ func TestLoadAppControl(t *testing.T) {
 
 func TestLoadConcurrency(t *testing.T) {
 	m := base()
-	if c, err := Load(nil, env(m), files(secrets), stat600); err != nil || c.UpdateConcurrency != 3 || c.ControlConcurrency != 8 {
+	if c, err := Load(nil, env(m), files(secrets), stat600); err != nil || c.UpdateConcurrency != 1 || c.ControlConcurrency != 8 {
 		t.Fatalf("defaults: %+v %v", c, err)
 	}
-	m[EnvUpdateConc], m[EnvControlConc] = " 1 ", "16"
-	if c, err := Load(nil, env(m), files(secrets), stat600); err != nil || c.UpdateConcurrency != 1 || c.ControlConcurrency != 16 {
+	m[EnvUpdateConc], m[EnvControlConc] = " 3 ", "16"
+	if c, err := Load(nil, env(m), files(secrets), stat600); err != nil || c.UpdateConcurrency != 3 || c.ControlConcurrency != 16 {
 		t.Fatalf("set: %+v %v", c, err)
 	}
 	for _, bad := range []string{"0", "17", "-1", "many", "2.5"} {

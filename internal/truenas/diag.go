@@ -79,6 +79,13 @@ func (c *Client) Jobs(ctx context.Context, limit int) (out []JobInfo, err error)
 	return
 }
 
+// JobsByID runs core.get_jobs for these jobs of this key, in no given order.
+// No role is needed.
+func (c *Client) JobsByID(ctx context.Context, ids []int64) (out []JobInfo, err error) {
+	err = c.query(ctx, "core.get_jobs", []any{[]any{[]any{"id", "in", ids}}}, &out)
+	return
+}
+
 // Series is one graph column: its legend name and its mean and peak over the
 // window.
 type Series struct {
